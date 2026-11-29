@@ -62,6 +62,62 @@ let ticking: Promise<void> | null = null;
 let appStateSubscribed = false;
 const authErrorCounts = new Map<string, number>();
 
+/**
+ * 작업 목록은 SecureStore 한 키에 통째로 들어 있어 모든 변경이 "읽기→수정→쓰기"다.
+ * 타이머·위치 태스크·포그라운드 서비스·AppState 복귀·브릿지(등록/취소)가 동시에 부르므로,
+ * 그 사이에 await가 끼면 나중에 쓴 쪽이 먼저 쓴 쪽의 변경(새 감시 등록, 취소)을 덮어쓴다.
+ * 그래서 저장소 접근은 전부 이 큐로 직렬화한다. 큐 안에서는 알림 표시 같은 느린 부수효과를 하지 않는다.
+ */
+let jobsLock: Promise<unknown> = Promise.resolve();
+function withJobsLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = jobsLock.then(fn, fn);
+  jobsLock = run.catch(() => {});
+  return run;
+}
+
+/** 락을 잡은 상태에서만 부른다. */
+async function writeJobsUnlocked(jobs: LocalWatchJob[]): Promise<void> {
+  try {
+    // SecureStore 값 크기 제한(약 2KB 권장)을 넘지 않도록 끝난 작업은 최근 20개만 남긴다.
+    const active = jobs.filter((j) => j.status === 'ACTIVE');
+    const done = jobs.filter((j) => j.status !== 'ACTIVE').slice(0, 20);
+    await SecureStore.setItemAsync(STORAGE_KEY_LOCAL_WATCH, JSON.stringify([...active, ...done]));
+  } catch (e) {
+    console.error('[LocalWatch] Failed to save jobs', e);
+  }
+}
+
+/** 락을 잡은 상태에서만 부른다. 만료 작업은 EXPIRED로 바꿔 저장한다. */
+async function readJobsUnlocked(): Promise<LocalWatchJob[]> {
+  try {
+    const raw = await SecureStore.getItemAsync(STORAGE_KEY_LOCAL_WATCH);
+    if (!raw) return [];
+    const list: LocalWatchJob[] = JSON.parse(raw);
+    const now = Date.now();
+    let changed = false;
+    list.forEach((job) => {
+      if (job.status === 'ACTIVE' && job.expiresAt <= now) {
+        job.status = 'EXPIRED';
+        changed = true;
+      }
+    });
+    if (changed) await writeJobsUnlocked(list);
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+/** 최신 저장본을 읽어 `fn`으로 바꾼 뒤 저장한다. `fn`은 동기여야 한다(락 안에서 오래 머물지 않게). */
+function mutateJobs<T>(fn: (jobs: LocalWatchJob[]) => T): Promise<T> {
+  return withJobsLock(async () => {
+    const jobs = await readJobsUnlocked();
+    const result = fn(jobs);
+    await writeJobsUnlocked(jobs);
+    return result;
+  });
+}
+
 async function ensureLocalWatchChannel(): Promise<void> {
   if (Platform.OS !== 'android') return;
   await notifee.createChannel({
@@ -214,54 +270,30 @@ export const LocalWatchManager = {
   /**
    * 로컬 저장소에서 모든 작업 불러오기 (만료 작업은 자동 EXPIRED 전이)
    */
-  async getJobs(): Promise<LocalWatchJob[]> {
-    try {
-      const raw = await SecureStore.getItemAsync(STORAGE_KEY_LOCAL_WATCH);
-      if (!raw) return [];
-      const list: LocalWatchJob[] = JSON.parse(raw);
-      const now = Date.now();
-      let changed = false;
-      list.forEach((job) => {
-        if (job.status === 'ACTIVE' && job.expiresAt <= now) {
-          job.status = 'EXPIRED';
-          changed = true;
-        }
-      });
-      if (changed) await this.saveJobs(list);
-      return list;
-    } catch {
-      return [];
-    }
+  getJobs(): Promise<LocalWatchJob[]> {
+    return withJobsLock(readJobsUnlocked);
   },
 
-  async saveJobs(jobs: LocalWatchJob[]): Promise<void> {
-    try {
-      // SecureStore 값 크기 제한(약 2KB 권장)을 넘지 않도록 끝난 작업은 최근 20개만 남긴다.
-      const active = jobs.filter((j) => j.status === 'ACTIVE');
-      const done = jobs.filter((j) => j.status !== 'ACTIVE').slice(0, 20);
-      await SecureStore.setItemAsync(STORAGE_KEY_LOCAL_WATCH, JSON.stringify([...active, ...done]));
-    } catch (e) {
-      console.error('[LocalWatch] Failed to save jobs', e);
-    }
+  saveJobs(jobs: LocalWatchJob[]): Promise<void> {
+    return withJobsLock(() => writeJobsUnlocked(jobs));
   },
 
   async updateJob(id: string, patch: Partial<LocalWatchJob>): Promise<void> {
-    const jobs = await this.getJobs();
-    const target = jobs.find((j) => j.id === id);
-    if (!target) return;
-    Object.assign(target, patch);
-    await this.saveJobs(jobs);
+    await mutateJobs((jobs) => {
+      const target = jobs.find((j) => j.id === id);
+      if (target) Object.assign(target, patch);
+    });
   },
 
   /** 같은 대상의 기존 ACTIVE 감시를 취소하고 새 작업을 저장한 뒤 스케줄러를 깨운다. */
   async addPollingJob(newJob: LocalWatchJob, isDuplicate: (j: LocalWatchJob) => boolean): Promise<LocalWatchJob> {
     await ensureLocalWatchChannel();
-    const jobs = await this.getJobs();
-    jobs.forEach((j) => {
-      if (j.status === 'ACTIVE' && j.type === newJob.type && isDuplicate(j)) j.status = 'CANCELLED';
+    await mutateJobs((jobs) => {
+      jobs.forEach((j) => {
+        if (j.status === 'ACTIVE' && j.type === newJob.type && isDuplicate(j)) j.status = 'CANCELLED';
+      });
+      jobs.unshift(newJob);
     });
-    jobs.unshift(newJob);
-    await this.saveJobs(jobs);
 
     // 등록 직후(=앱 포그라운드)에 백그라운드 유지를 켠다. iOS 위치 권한 팝업이 여기서 뜰 수 있다.
     const keepAliveMode = await BackgroundKeepAlive.start();
@@ -388,9 +420,9 @@ export const LocalWatchManager = {
       status: 'ACTIVE',
     };
 
-    const jobs = await this.getJobs();
-    jobs.unshift(newJob);
-    await this.saveJobs(jobs);
+    await mutateJobs((jobs) => {
+      jobs.unshift(newJob);
+    });
 
     if (alertTime <= now) {
       await notifee.displayNotification({
@@ -426,7 +458,7 @@ export const LocalWatchManager = {
       id, type: 'ASSIGNMENT_REMINDER', title: 'LMS 과제 마감 알림', targetName: params.assignmentName,
       createdAt: Date.now(), expiresAt: dueTimestamp, status: 'ACTIVE',
     };
-    const jobs = await this.getJobs(); jobs.unshift(job); await this.saveJobs(jobs);
+    await mutateJobs((jobs) => { jobs.unshift(job); });
     if (alertTime <= Date.now()) {
       await notifee.displayNotification({ id, title: '⏰ LMS 과제 마감 임박', body: `[${params.assignmentName}] 마감 시간을 확인하세요.`, android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } } });
       await this.updateJob(id, { status: 'NOTIFIED' });
@@ -443,11 +475,12 @@ export const LocalWatchManager = {
     try {
       await notifee.cancelNotification(id);
     } catch {}
-    const jobs = await this.getJobs();
-    const target = jobs.find((j) => j.id === id);
-    if (!target) return false;
-    target.status = 'CANCELLED';
-    await this.saveJobs(jobs);
+    const found = await mutateJobs((jobs) => {
+      const target = jobs.find((j) => j.id === id);
+      if (target) target.status = 'CANCELLED';
+      return !!target;
+    });
+    if (!found) return false;
     await this.syncRuntime();
     return true;
   },
@@ -539,49 +572,65 @@ export const LocalWatchManager = {
           })
         );
 
-        // 최신 저장본에 결과 반영 (그 사이 취소됐을 수 있으므로 다시 읽는다)
-        const latest = await this.getJobs();
-        for (const { job, result } of results) {
-          const target = latest.find((j) => j.id === job.id);
-          if (!target || target.status !== 'ACTIVE') continue;
-          target.lastCheckedAt = now;
-          target.checkCount = (target.checkCount || 0) + 1;
+        // 최신 저장본에 결과 반영 (그 사이 취소·등록됐을 수 있으므로 락 안에서 다시 읽는다).
+        // 알림 표시는 저장이 끝난 뒤에 한다 — 락 안에서 await하면 그동안의 취소·등록이 덮어써진다.
+        const effects = await mutateJobs((latest) => {
+          const out: (() => Promise<unknown>)[] = [];
+          for (const { job, result } of results) {
+            const target = latest.find((j) => j.id === job.id);
+            if (!target || target.status !== 'ACTIVE') continue;
+            target.lastCheckedAt = now;
+            target.checkCount = (target.checkCount || 0) + 1;
 
-          if (result.kind === 'FOUND') {
-            target.status = 'NOTIFIED';
-            authErrorCounts.delete(job.id);
-            await LibraryOngoingService.finishWatchActivity(target, 'FOUND', result.body).catch(() => {});
-            await notifee.displayNotification({
-              id: job.id,
-              title: result.title,
-              body: result.body,
-              data: { path: result.path },
-              ios: { sound: 'default' },
-              android: {
-                channelId: LOCAL_WATCH_CHANNEL_ID,
-                pressAction: { id: 'default' },
-                importance: AndroidImportance.HIGH,
-              },
-            });
-          } else if (result.kind === 'ERROR' && isAuthError(result.errorCode)) {
-            const n = (authErrorCounts.get(job.id) || 0) + 1;
-            authErrorCounts.set(job.id, n);
-            if (n >= MAX_CONSECUTIVE_AUTH_ERRORS) {
-              target.status = 'CANCELLED';
+            if (result.kind === 'FOUND') {
+              target.status = 'NOTIFIED';
               authErrorCounts.delete(job.id);
-              await notifee.displayNotification({
-                id: job.id,
-                title: '⚠️ 빈자리 찾기를 멈췄어요',
-                body: `도서관 로그인이 풀려 [${job.targetName}] 자리를 더 찾을 수 없어요. 앱에서 도서관 계정을 다시 연결해 주세요.`,
-                data: { path: '/services/library' },
-                android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
-              });
+              const snapshot = { ...target };
+              out.push(
+                () => LibraryOngoingService.finishWatchActivity(snapshot, 'FOUND', result.body).catch(() => {}),
+                () =>
+                  notifee.displayNotification({
+                    id: job.id,
+                    title: result.title,
+                    body: result.body,
+                    data: { path: result.path },
+                    ios: { sound: 'default' },
+                    android: {
+                      channelId: LOCAL_WATCH_CHANNEL_ID,
+                      pressAction: { id: 'default' },
+                      importance: AndroidImportance.HIGH,
+                    },
+                  })
+              );
+            } else if (result.kind === 'ERROR' && isAuthError(result.errorCode)) {
+              const n = (authErrorCounts.get(job.id) || 0) + 1;
+              authErrorCounts.set(job.id, n);
+              if (n >= MAX_CONSECUTIVE_AUTH_ERRORS) {
+                target.status = 'CANCELLED';
+                authErrorCounts.delete(job.id);
+                out.push(() =>
+                  notifee.displayNotification({
+                    id: job.id,
+                    title: '⚠️ 빈자리 찾기를 멈췄어요',
+                    body: `도서관 로그인이 풀려 [${job.targetName}] 자리를 더 찾을 수 없어요. 앱에서 도서관 계정을 다시 연결해 주세요.`,
+                    data: { path: '/services/library' },
+                    android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
+                  })
+                );
+              }
+            } else if (result.kind === 'NOT_YET') {
+              authErrorCounts.delete(job.id);
             }
-          } else if (result.kind === 'NOT_YET') {
-            authErrorCounts.delete(job.id);
+          }
+          return out;
+        });
+        for (const effect of effects) {
+          try {
+            await effect();
+          } catch (e) {
+            console.warn('[LocalWatch] notify failed:', e);
           }
         }
-        await this.saveJobs(latest);
         await this.syncRuntime();
       } catch (e) {
         console.warn('[LocalWatch] tick failed:', e);
