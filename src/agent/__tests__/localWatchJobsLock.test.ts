@@ -16,6 +16,7 @@ jest.mock('expo-secure-store', () => ({
 
 // displayNotification이 끝나지 않은 채로 멈춰 있게 해서, 그 사이에 취소·등록을 끼워 넣는다.
 let mockReleaseNotification: () => void = () => {};
+const mockFinishWatchActivity = jest.fn(async () => {});
 const mockDisplayNotification = jest.fn(
   () =>
     new Promise<void>((r) => {
@@ -49,7 +50,7 @@ jest.mock('../agentActionExecutor', () => ({
 jest.mock('../libraryTools', () => ({ LibraryAgentTools: { getReadingRooms: () => ({}) } }));
 jest.mock('../../library/libraryOngoingService', () => ({
   LibraryOngoingService: {
-    finishWatchActivity: async () => {},
+    finishWatchActivity: () => mockFinishWatchActivity(),
     renderWatchActivity: async () => {},
     cancelWatchActivity: async () => {},
     dismissLingeringWatchActivities: async () => {},
@@ -85,6 +86,7 @@ describe('LocalWatchManager 저장소 직렬화', () => {
   beforeEach(() => {
     mockStore.clear();
     mockDisplayNotification.mockClear();
+    mockFinishWatchActivity.mockClear();
   });
 
   afterEach(() => {
@@ -119,6 +121,27 @@ describe('LocalWatchManager 저장소 직렬화', () => {
 
     const jobs = await LocalWatchManager.getJobs();
     expect(jobs.some((j) => j.type === 'ROOM_ANY_SEAT' && j.roomId === 2 && j.status === 'ACTIVE')).toBe(true);
+  });
+
+  it('Live Activity 종료가 멈춰 있어도 찾은 자리의 알림은 모두 먼저 뜬다', async () => {
+    let releaseFinish: () => void = () => {};
+    mockFinishWatchActivity.mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          releaseFinish = r;
+        })
+    );
+    mockDisplayNotification.mockImplementationOnce(async () => {}).mockImplementationOnce(async () => {});
+    await LocalWatchManager.saveJobs([roomJob('found-1', 1), roomJob('found-2', 1)]);
+
+    const ticking = LocalWatchManager.tick({ force: true });
+    await waitFor(() => mockFinishWatchActivity.mock.calls.length > 0);
+    const notifiedBeforeFinish = mockDisplayNotification.mock.calls.length;
+
+    releaseFinish();
+    await ticking;
+    expect(notifiedBeforeFinish).toBe(2);
+    expect(mockFinishWatchActivity).toHaveBeenCalledTimes(2);
   });
 
   it('동시에 들어온 updateJob 두 개가 서로를 덮어쓰지 않는다', async () => {

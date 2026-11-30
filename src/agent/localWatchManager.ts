@@ -574,8 +574,10 @@ export const LocalWatchManager = {
 
         // 최신 저장본에 결과 반영 (그 사이 취소·등록됐을 수 있으므로 락 안에서 다시 읽는다).
         // 알림 표시는 저장이 끝난 뒤에 한다 — 락 안에서 await하면 그동안의 취소·등록이 덮어써진다.
-        const effects = await mutateJobs((latest) => {
-          const out: (() => Promise<unknown>)[] = [];
+        // Live Activity 종료는 모든 알림 다음에 한다 — 종료가 느리거나 멈춰도 빈자리 알림이 밀리지 않게.
+        const { notifications, activityEnds } = await mutateJobs((latest) => {
+          const notifications: (() => Promise<unknown>)[] = [];
+          const activityEnds: (() => Promise<unknown>)[] = [];
           for (const { job, result } of results) {
             const target = latest.find((j) => j.id === job.id);
             if (!target || target.status !== 'ACTIVE') continue;
@@ -586,8 +588,10 @@ export const LocalWatchManager = {
               target.status = 'NOTIFIED';
               authErrorCounts.delete(job.id);
               const snapshot = { ...target };
-              out.push(
-                () => LibraryOngoingService.finishWatchActivity(snapshot, 'FOUND', result.body).catch(() => {}),
+              activityEnds.push(() =>
+                LibraryOngoingService.finishWatchActivity(snapshot, 'FOUND', result.body).catch(() => {})
+              );
+              notifications.push(
                 () =>
                   notifee.displayNotification({
                     id: job.id,
@@ -608,7 +612,7 @@ export const LocalWatchManager = {
               if (n >= MAX_CONSECUTIVE_AUTH_ERRORS) {
                 target.status = 'CANCELLED';
                 authErrorCounts.delete(job.id);
-                out.push(() =>
+                notifications.push(() =>
                   notifee.displayNotification({
                     id: job.id,
                     title: '⚠️ 빈자리 찾기를 멈췄어요',
@@ -622,9 +626,9 @@ export const LocalWatchManager = {
               authErrorCounts.delete(job.id);
             }
           }
-          return out;
+          return { notifications, activityEnds };
         });
-        for (const effect of effects) {
+        for (const effect of [...notifications, ...activityEnds]) {
           try {
             await effect();
           } catch (e) {
