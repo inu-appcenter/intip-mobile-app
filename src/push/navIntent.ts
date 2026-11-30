@@ -4,7 +4,7 @@
  * browser. Kept dependency-free (same reasoning as `navPath.ts`) so it is
  * unit-testable without Firebase/notifee.
  */
-import { PUSH_EXTERNAL_HOSTS, isMainTabPath, portalUrlFor } from '../webview/constants';
+import { isMainTabPath, portalUrlFor } from '../webview/constants';
 import { extractCandidate, extractNavPath } from './navPath';
 import { routeForType } from './routeMap';
 
@@ -15,7 +15,7 @@ export type NavIntent = (
   // `url` is a fully-qualified portal URL (see `portalUrlFor`) — `pushSub`
   // requires one, it doesn't accept a bare path.
   | { kind: 'push'; path: string; url: string }
-  // Off-portal, allow-listed host: hand off to the in-app browser.
+  // Off-portal http(s) URL: hand off to the in-app browser.
   | { kind: 'external'; url: string }
 ) & {
   /** Present only for a push-notification tap; share/deep-link intents omit it. */
@@ -74,13 +74,6 @@ function withFcmMessageId(intent: NavIntent, data?: Record<string, unknown>): Na
   };
 }
 
-/** True when `host` is (or is a subdomain of) one of the allow-listed domains. */
-function isAllowedExternalHost(host: string): boolean {
-  return (PUSH_EXTERNAL_HOSTS as readonly string[]).some(
-    (domain) => host === domain || host.endsWith(`.${domain}`),
-  );
-}
-
 /**
  * Build the spa/push intent for an in-portal `path`. `path` must be the
  * *original* candidate (query string intact) — `isMainTabPath` normalizes its
@@ -105,7 +98,11 @@ export function intentForPortalPath(path: string): NavIntent {
  *  3. A `/`-prefixed candidate is an in-portal path as-is.
  *  4. An absolute URL on the portal host is converted to `pathname + search`.
  *  (3) and (4) both then branch spa/push via `isMainTabPath`.
- *  5. Any other http(s) URL is checked against the G1 off-portal allowlist.
+ *  5. Any other http(s) URL hands off to the in-app browser (G1). No host
+ *     allowlist: the payload is server/admin-controlled and the in-app
+ *     browser (custom tab / SFSafariViewController) shows the destination
+ *     URL; non-http(s) schemes (javascript:, data:, intent:, …) are still
+ *     rejected by the protocol check.
  *  6. Anything else resolves to `null`.
  */
 export function resolveNavIntent(data?: Record<string, unknown>): NavIntent | null {
@@ -117,7 +114,7 @@ export function resolveNavIntent(data?: Record<string, unknown>): NavIntent | nu
   if (!candidate) return null;
   try {
     const u = new URL(candidate);
-    if (/^https?:$/.test(u.protocol) && isAllowedExternalHost(u.host)) {
+    if (/^https?:$/.test(u.protocol)) {
       return withFcmMessageId({ kind: 'external', url: candidate }, data);
     }
   } catch {
