@@ -63,10 +63,12 @@ describe('resolveNavIntent', () => {
   });
 
   // Server payload spec (docs/push-notification-routing/plan.md): FCM `data`
-  // values are always strings; `SCHOOL_NOTICE`/`DEPARTMENT` carry an external
-  // URL, `GENERAL`/`CHAT`/`FRIEND` carry a portal-relative path (+ query).
+  // values are always strings; `SCHOOL_NOTICE` carries an external URL,
+  // `GENERAL`/`CHAT`/`FRIEND` carry a portal-relative path (+ query).
+  // `DEPARTMENT` also carries an external URL, but routeMap (G3) overrides it
+  // with the in-app dept-notice page.
   describe('server example payloads (data.type)', () => {
-    it('SCHOOL_NOTICE: external URL on the allow-listed school domain -> external', () => {
+    it('SCHOOL_NOTICE: external URL on the school domain -> external', () => {
       const data = {
         type: 'SCHOOL_NOTICE',
         path: 'https://notice.inu.ac.kr/notice/123',
@@ -79,7 +81,7 @@ describe('resolveNavIntent', () => {
       });
     });
 
-    it('DEPARTMENT: external URL on a department subdomain -> external', () => {
+    it('DEPARTMENT: routes to the in-app dept-notice page, overriding the payload URL', () => {
       const data = {
         type: 'DEPARTMENT',
         path: 'https://cse.inu.ac.kr/notice/456',
@@ -87,8 +89,9 @@ describe('resolveNavIntent', () => {
         noticeId: '456',
       };
       expect(resolveNavIntent(data)).toEqual({
-        kind: 'external',
-        url: 'https://cse.inu.ac.kr/notice/456',
+        kind: 'push',
+        path: '/home/deptnotice',
+        url: portalUrlFor('/home/deptnotice'),
       });
     });
 
@@ -168,34 +171,38 @@ describe('resolveNavIntent', () => {
     });
   });
 
-  describe('off-portal allowlist (G1)', () => {
-    it('resolves an allow-listed external host as "external"', () => {
+  describe('off-portal URLs (G1)', () => {
+    it('resolves a school-domain external URL as "external"', () => {
       expect(resolveNavIntent({ path: 'https://inu.ac.kr/notice/123' })).toEqual({
         kind: 'external',
         url: 'https://inu.ac.kr/notice/123',
       });
     });
 
-    it('resolves a subdomain of an allow-listed host as "external"', () => {
+    it('resolves a department subdomain as "external"', () => {
       expect(resolveNavIntent({ path: 'https://cse.inu.ac.kr/notice/123' })).toEqual({
         kind: 'external',
         url: 'https://cse.inu.ac.kr/notice/123',
       });
     });
 
-    it('rejects a non-allow-listed external host', () => {
-      expect(resolveNavIntent({ url: 'https://evil.example.com/board/12' })).toBeNull();
+    it('resolves any other http(s) URL — e.g. an Instagram link — as "external"', () => {
+      expect(
+        resolveNavIntent({ path: 'https://www.instagram.com/p/Cwxyz123/' }),
+      ).toEqual({
+        kind: 'external',
+        url: 'https://www.instagram.com/p/Cwxyz123/',
+      });
+      expect(resolveNavIntent({ url: 'https://board.example.com/board/12' })).toEqual({
+        kind: 'external',
+        url: 'https://board.example.com/board/12',
+      });
     });
 
-    it('rejects a host that merely ends with the allow-listed domain as a substring', () => {
-      // "notinu.ac.kr" is not a subdomain of "inu.ac.kr" — no dot boundary.
-      expect(resolveNavIntent({ url: 'https://notinu.ac.kr/board/12' })).toBeNull();
-      // Nor is a domain that happens to start with it, e.g. a lookalike suffix.
-      expect(resolveNavIntent({ url: 'https://inu.ac.kr.evil.com/board/12' })).toBeNull();
-    });
-
-    it('rejects a non-http(s) scheme even on an allow-listed-looking host string', () => {
+    it('still rejects non-http(s) schemes', () => {
       expect(resolveNavIntent({ path: 'ftp://inu.ac.kr/notice/123' })).toBeNull();
+      expect(resolveNavIntent({ path: 'javascript:alert(1)' })).toBeNull();
+      expect(resolveNavIntent({ path: 'intent://example.com/#Intent;end' })).toBeNull();
     });
   });
 

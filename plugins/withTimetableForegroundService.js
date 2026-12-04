@@ -33,7 +33,7 @@ module.exports = function withTimetableForegroundService(config) {
         {
           $: {
             'android:name': 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE',
-            'android:value': 'Timetable live ongoing activity',
+            'android:value': 'Timetable and library live ongoing activity',
           },
         },
       ],
@@ -60,7 +60,7 @@ module.exports = function withTimetableForegroundService(config) {
         {
           $: {
             'android:name': 'android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE',
-            'android:value': 'Timetable live ongoing activity',
+            'android:value': 'Timetable and library live ongoing activity',
           },
         },
       ],
@@ -91,7 +91,11 @@ module.exports = function withTimetableForegroundService(config) {
       },
       'intent-filter': [
         {
-          action: [{ $: { 'android:name': 'expo.modules.androidliveupdate.ACTION_TICK' } }],
+          action: [
+            { $: { 'android:name': 'expo.modules.androidliveupdate.ACTION_TICK' } },
+            { $: { 'android:name': 'expo.modules.androidliveupdate.ACTION_DISMISS' } },
+            { $: { 'android:name': 'expo.modules.androidliveupdate.ACTION_CANCEL_SESSION' } },
+          ],
         },
       ],
     };

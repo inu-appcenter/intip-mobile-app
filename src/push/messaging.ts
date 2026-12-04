@@ -45,11 +45,7 @@ import {
   LIBRARY_WATCH_NOTIFICATION_ID,
   LIBRARY_SEAT_SESSION_NOTIFICATION_ID,
 } from '../library/libraryOngoingService';
-import {
-  LmsOngoingService,
-  LMS_DEADLINE_NOTIFICATION_ID,
-} from '../lms/lmsOngoingService';
-import { LocalWatchManager } from '../agent/localWatchManager';
+import { LocalWatchManager, POLLING_WATCH_TYPES } from '../agent/localWatchManager';
 import { refreshAllWidgetsIfStale } from '../widgets/refresh';
 import { PUSH_REFRESH_MIN_INTERVAL_MS } from '../widgets/refreshIntervals';
 
@@ -225,27 +221,6 @@ async function dispatchOngoingActivityIfMatched(data?: Record<string, unknown>):
       }
     } catch (e) {
       console.warn('[messaging] LIBRARY_SEAT_SESSION ongoing check error:', e);
-    }
-    return false;
-  }
-
-  // 4. LMS 과제 마감 임박 알림 수신 시 실시간 마감 타이머 Ongoing 바로 승격
-  if (data.type === 'LMS_DEADLINE') {
-    try {
-      if (data.itemName && data.dueTime) {
-        await LmsOngoingService.renderUrgentDeadline({
-          id: (data.id as string) || Date.now(),
-          courseName: String(data.courseName || '강의'),
-          itemName: String(data.itemName),
-          type: (data.itemType as any) || 'ASSIGNMENT',
-          dueTime: Number(data.dueTime),
-          courseId: data.courseId ? Number(data.courseId) : undefined,
-          cmid: data.cmid ? Number(data.cmid) : undefined,
-        });
-        return true;
-      }
-    } catch (e) {
-      console.warn('[messaging] LMS_DEADLINE ongoing check error:', e);
     }
     return false;
   }
@@ -629,7 +604,7 @@ export function registerBackgroundHandlers(): void {
           try {
             const jobs = await LocalWatchManager.getJobs();
             const activeJob = jobs.find(
-              (j) => j.status === 'ACTIVE' && (j.type === 'SPECIFIC_SEAT_SNIPER' || j.type === 'STUDY_ROOM_SNIPER')
+              (j) => j.status === 'ACTIVE' && POLLING_WATCH_TYPES.has(j.type)
             );
 
             if (!activeJob || activeJob.expiresAt <= Date.now()) {
@@ -640,7 +615,8 @@ export function registerBackgroundHandlers(): void {
             }
 
             // 활성 폴러가 동작 중이므로 현황 Ongoing 알림 갱신
-            await LibraryOngoingService.renderWatchActivity(activeJob);
+            // 실제 조회는 LocalWatchManager 스케줄러가 한다. 여기선 서비스 수명만 관리.
+            void LocalWatchManager.tick();
           } catch (err) {
             console.warn('[ForegroundService] library watch interval error:', err);
           }
@@ -663,25 +639,6 @@ export function registerBackgroundHandlers(): void {
             }
           } catch (err) {
             console.warn('[ForegroundService] library seat session interval error:', err);
-          }
-        }, 60 * 1000);
-        return;
-      }
-
-      // 4. LMS 마감 임박 Ongoing 알림인 경우
-      if (notificationId === LMS_DEADLINE_NOTIFICATION_ID) {
-        const interval = setInterval(async () => {
-          try {
-            const data = notification?.data;
-            const dueTime = data?.timestamp ? Number(data.timestamp) : 0;
-            if (dueTime && Date.now() >= dueTime) {
-              clearInterval(interval);
-              await LmsOngoingService.cancel();
-              resolve();
-              return;
-            }
-          } catch (err) {
-            console.warn('[ForegroundService] lms deadline interval error:', err);
           }
         }, 60 * 1000);
         return;
@@ -734,10 +691,6 @@ export function registerBackgroundHandlers(): void {
         } else {
           await LibraryOngoingService.cancelWatchActivity();
         }
-        return;
-      }
-      if (pressActionId === 'cancel_lms_deadline') {
-        await LmsOngoingService.cancel();
         return;
       }
     }

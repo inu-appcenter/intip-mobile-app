@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import notifee, {
   AndroidCategory,
   AndroidImportance,
@@ -8,6 +8,111 @@ import notifee, {
 import { executeAgentAction } from '../agent/agentActionExecutor';
 import { LibraryAgentTools } from '../agent/libraryTools';
 import { LocalWatchJob } from '../agent/localWatchManager';
+import { stopNotifeeForegroundServiceSafely } from '../push/notifeeForegroundGuard';
+import { IntipAndroidLiveUpdate } from '../../modules/intip-android-live-update';
+import {
+  LibraryWatchLiveActivity,
+  LibraryWatchLiveActivityProps,
+} from '../widgets/LibraryWatchLiveActivity';
+import { after } from 'expo-widgets';
+
+let lastWatchLiveJson: string | null = null;
+/**
+ * FOUND/ENDED로 끝낸 뒤 잠금화면에 남겨 둔 Activity. getInstances()는 끝난 것을 빼고 돌려주므로
+ * 여기 붙잡아 두었다가 사용자가 앱에 들어오면(이미 확인했으므로) 즉시 내린다.
+ */
+let lingeringWatchActivities: ReturnType<typeof LibraryWatchLiveActivity.getInstances> = [];
+
+function watchKind(job: LocalWatchJob): LibraryWatchLiveActivityProps['kind'] {
+  if (job.type === 'STUDY_ROOM_SNIPER') return 'STUDY_ROOM';
+  if (job.type === 'ROOM_ANY_SEAT') return 'ROOM';
+  return 'SEAT';
+}
+
+/** 알림·Live Activity 탭 시 열 웹 경로. 웹 도서관 페이지가 roomId/seatId/date/hour를 읽어 바로 연다. */
+export function watchLibraryPath(job: LocalWatchJob): string {
+  if (job.type === 'STUDY_ROOM_SNIPER') {
+    const date = job.hopeDate ? `&date=${job.hopeDate}` : '';
+    const hour = job.targetHour != null ? `&hour=${job.targetHour}` : '';
+    return `/services/library?tab=study&roomId=${job.targetId ?? ''}${date}${hour}`;
+  }
+  const roomId = job.roomId || job.targetId || '';
+  const seat = job.type === 'SPECIFIC_SEAT_SNIPER' && job.seatId ? `&seatId=${job.seatId}` : '';
+  return `/services/library?tab=seats&roomId=${roomId}${seat}`;
+}
+
+function watchDeepLink(job: LocalWatchJob): string {
+  return `intipmobileapp:/${watchLibraryPath(job)}`;
+}
+
+/**
+ * Live Activity 문구 조각(Figma "Library Seat Alert LA"). 긴 열람실 이름 "ICT라운지 (이룸관B1F)"는
+ * 이름("ICT라운지")과 위치("이룸관B1F")로 나눠, 헤드라인엔 무엇을 찾는지만 둔다.
+ */
+export function watchLabels(job: LocalWatchJob): Pick<LibraryWatchLiveActivityProps, 'primary' | 'place'> {
+  if (job.type === 'STUDY_ROOM_SNIPER') {
+    return { primary: '이용 가능한 스터디룸', place: job.roomName || job.targetName.replace(/\s*\(\d+시\)$/, '') };
+  }
+  if (job.type === 'ROOM_ANY_SEAT') {
+    const full = job.roomName || job.targetName;
+    const m = full.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    return { primary: `${m ? m[1] : full} 빈자리`, place: m ? m[2] : undefined };
+  }
+  if (job.seatNo) return { primary: `${job.seatNo}번`, place: job.roomName };
+  return { primary: job.targetName, place: job.roomName };
+}
+
+function watchLiveProps(
+  job: LocalWatchJob,
+  activeCount: number,
+  phase: LibraryWatchLiveActivityProps['phase'] = 'WATCHING',
+  message?: string,
+): LibraryWatchLiveActivityProps {
+  return {
+    phase,
+    kind: watchKind(job),
+    targetName: job.targetName,
+    ...watchLabels(job),
+    extraCount: Math.max(0, activeCount - 1),
+    startedAt: job.createdAt,
+    expiresAt: job.expiresAt,
+    checkCount: job.checkCount || 0,
+    lastCheckedAt: job.lastCheckedAt,
+    message,
+  };
+}
+
+/**
+ * iOS: 감시 중 Live Activity 시작/갱신. 같은 내용이면 건너뛴다(위치 콜백이 ~5초마다 syncRuntime을
+ * 부르므로). 시작은 앱이 포그라운드일 때만 가능하다(ActivityKit 제약) — 감시는 사용자가 등록 화면에서
+ * 켜므로 그 시점에 시작된다. 백그라운드에서 start가 실패하면 다음 포그라운드 복귀 때 다시 시도된다.
+ */
+async function renderWatchLiveActivity(job: LocalWatchJob, activeCount: number): Promise<void> {
+  const props = watchLiveProps(job, activeCount);
+  const json = JSON.stringify(props);
+  const [current, ...dupes] = LibraryWatchLiveActivity.getInstances();
+  await Promise.all(dupes.map((d) => d.end('immediate').catch(() => {})));
+  if (current) {
+    if (json === lastWatchLiveJson && dupes.length === 0) return;
+    await current.update(props, new Date(job.expiresAt));
+  } else {
+    LibraryWatchLiveActivity.start(props, watchDeepLink(job), new Date(job.expiresAt));
+  }
+  lastWatchLiveJson = json;
+}
+
+async function endWatchLiveActivities(final?: LibraryWatchLiveActivityProps, keepMinutes = 0): Promise<void> {
+    lastWatchLiveJson = null;
+    const instances = LibraryWatchLiveActivity.getInstances();
+    if (final && keepMinutes > 0) lingeringWatchActivities.push(...instances);
+    await Promise.all(
+      instances.map((instance) =>
+        final && keepMinutes > 0
+          ? instance.end(after(new Date(Date.now() + keepMinutes * 60 * 1000)), final).catch(() => {})
+          : instance.end('immediate').catch(() => {}),
+      ),
+    );
+  }
 
 export const LIVE_UPDATE_NOWBAR_CHANNEL_ID = 'live_update_nowbar';
 export const LIBRARY_WATCH_CHANNEL_ID = LIVE_UPDATE_NOWBAR_CHANNEL_ID;
@@ -15,6 +120,22 @@ export const LIBRARY_SEAT_SESSION_CHANNEL_ID = LIVE_UPDATE_NOWBAR_CHANNEL_ID;
 
 export const LIBRARY_WATCH_NOTIFICATION_ID = 'library_watch_ongoing';
 export const LIBRARY_SEAT_SESSION_NOTIFICATION_ID = 'library_seat_session_ongoing';
+
+export const LIBRARY_WATCH_INT_ID_MIN = 2100;
+export const LIBRARY_WATCH_INT_ID_RANGE = 900; // 2100..2999
+export const LIBRARY_SEAT_SESSION_INT_ID = 2050;
+
+/**
+ * 감시 작업 ID를 시간표(1001)·좌석 세션(2050)과 겹치지 않는 2100..2999 범위의 정수 ID로 매핑
+ */
+export function getLibraryWatchNotificationIntId(jobId: string): number {
+  let hash = 0;
+  for (let i = 0; i < jobId.length; i++) {
+    hash = (hash * 31 + jobId.charCodeAt(i)) | 0;
+  }
+  const normalized = Math.abs(hash) % LIBRARY_WATCH_INT_ID_RANGE;
+  return LIBRARY_WATCH_INT_ID_MIN + normalized;
+}
 
 export interface LibrarySeatSession {
   seatId?: number;
@@ -54,9 +175,27 @@ export const LibraryOngoingService = {
   /**
    * 1. 도서관 빈자리/취소표 감시 Ongoing Notification 렌더링
    */
-  async renderWatchActivity(job: LocalWatchJob, checkCount?: number): Promise<void> {
+  async renderWatchActivity(
+    job: LocalWatchJob,
+    checkCount?: number,
+    activeCount = 1,
+    authToken?: string,
+  ): Promise<void> {
+    if (Platform.OS === 'ios') {
+      if (job.status !== 'ACTIVE') {
+        await endWatchLiveActivities();
+        return;
+      }
+      try {
+        await renderWatchLiveActivity({ ...job, checkCount: checkCount ?? job.checkCount }, activeCount);
+      } catch (e) {
+        console.warn('[LibraryOngoingService] 감시 Live Activity 실패:', e);
+      }
+      return;
+    }
+    if (Platform.OS !== 'android') return;
     if (job.status !== 'ACTIVE') {
-      await this.cancelWatchActivity();
+      await this.cancelWatchActivity(job.id);
       return;
     }
 
@@ -68,17 +207,79 @@ export const LibraryOngoingService = {
 
     const isStudyRoom = job.type === 'STUDY_ROOM_SNIPER';
     const targetRoomId = job.roomId || job.targetId || '';
-    const libraryPath = isStudyRoom
-      ? `/services/library?tab=study&roomId=${targetRoomId}`
-      : `/services/library?tab=seats&roomId=${targetRoomId}`;
+    const libraryPath = watchLibraryPath(job);
 
+    const extra = activeCount > 1 ? ` 외 ${activeCount - 1}건` : '';
     const title = isStudyRoom
-      ? `🎯 [스터디룸] ${job.targetName} 취소표 감시 중`
-      : `🎯 [열람실] ${job.targetName} 빈자리 감시 중`;
+      ? `[스터디룸] ${job.targetName}${extra} 취소표 감시`
+      : `[열람실] ${job.targetName}${extra} 빈자리 감시`;
 
     const subtitle = '스마트 캠퍼스 감시';
-    const checkText = checkCount ? ` · ${checkCount}회 확인` : '';
-    const body = `남은 감시 시간: ${remainingMinutes}분 (최대 ${totalDurationMinutes}분)${checkText}`;
+    const pollDisplay = checkCount ?? 1;
+    const formatHm = (ms: number) =>
+      new Date(ms).toLocaleTimeString('ko-KR', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+    const endTimeText = formatHm(job.expiresAt);
+    const checkedTimeText = formatHm(now);
+    const watchStatusPath = '/home/alert?tab=watch&filter=library&from=library';
+
+    const shortText = remainingMinutes <= 0 ? '곧 종료' : `${remainingMinutes}분 남음`;
+    const bodyLine1 = `${shortText} · ${endTimeText}까지`;
+    const bodyLine2 = `${pollDisplay}회 확인 · ${checkedTimeText} 최근 확인`;
+    const body = `${bodyLine1}\n${bodyLine2}`;
+
+    if (Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable()) {
+      try {
+        const progress = Math.min(
+          100,
+          Math.max(0, Math.round((elapsedMinutes / Math.max(1, totalDurationMinutes)) * 100)),
+        );
+        const numericRoomId =
+          typeof job.roomId === 'number'
+            ? job.roomId
+            : typeof job.targetId === 'number'
+            ? job.targetId
+            : Number(targetRoomId) || undefined;
+
+        IntipAndroidLiveUpdate.startOrUpdateLiveUpdate({
+          id: getLibraryWatchNotificationIntId(job.id),
+          sessionType: 'LIBRARY_WATCH',
+          channelId: LIVE_UPDATE_NOWBAR_CHANNEL_ID,
+          channelName: '실시간 알림 (나우 바)',
+          title,
+          text: body,
+          shortCriticalText: shortText.slice(0, 7),
+          progress,
+          segments: [{ length: 100, color: '#04B05C' }],
+          startTimestamp: job.createdAt,
+          endTimestamp: job.expiresAt,
+          targetTimestamp: job.expiresAt,
+          durationMinutes: totalDurationMinutes,
+          phase: 'ONGOING',
+          ongoing: true,
+          silent: (checkCount ?? 1) > 1,
+          jobId: job.id,
+          watchType: isStudyRoom ? 'STUDY_ROOM_SNIPER' : 'SPECIFIC_SEAT_SNIPER',
+          roomId: numericRoomId,
+          roomName: job.roomName,
+          seatId: job.seatId,
+          seatNo: job.seatNo,
+          hopeDate: job.hopeDate,
+          targetHour: job.targetHour,
+          targetName: job.targetName,
+          authToken,
+          pollCount: checkCount ?? 1,
+          deepLinkPath: watchStatusPath,
+          accentColor: '#04B05C',
+        });
+        return;
+      } catch (e) {
+        console.warn('[LibraryOngoingService] Android LiveUpdate 실패, Notifee로 폴백:', e);
+      }
+    }
 
     try {
       await this.ensureChannels();
@@ -93,7 +294,7 @@ export const LibraryOngoingService = {
           jobId: job.id,
           roomId: String(targetRoomId),
           seatNo: String(job.seatNo || ''),
-          path: libraryPath,
+          path: watchStatusPath,
         },
         android: {
           channelId: LIBRARY_WATCH_CHANNEL_ID,
@@ -106,7 +307,7 @@ export const LibraryOngoingService = {
           visibility: AndroidVisibility.PUBLIC,
           style: {
             type: AndroidStyle.BIGTEXT,
-            text: `${body}\n빈자리가 발생하면 즉시 고우선순위 알림으로 알려드립니다.`,
+            text: body,
           },
           showChronometer: true,
           chronometerDirection: 'down',
@@ -124,7 +325,7 @@ export const LibraryOngoingService = {
               },
             },
             {
-              title: '감시 중단',
+              title: '그만 찾기',
               pressAction: {
                 id: 'cancel_library_watch',
               },
@@ -141,14 +342,46 @@ export const LibraryOngoingService = {
   },
 
   /**
+   * iOS: 빈자리/취소표 발견 → Live Activity를 FOUND 상태로 끝내고 잠금화면에 10분 남긴다.
+   * (헤드업 알림은 LocalWatchManager가 따로 보낸다 — Live Activity 갱신은 소리·배너가 없으므로.)
+   */
+  async finishWatchActivity(job: LocalWatchJob, phase: 'FOUND' | 'ENDED', message: string): Promise<void> {
+    if (Platform.OS !== 'ios') return;
+    // 앱을 보고 있는 중이면 잠금화면에 남길 이유가 없다(헤드업 알림·화면으로 이미 보임).
+    const keepMinutes = AppState.currentState === 'active' ? 0 : phase === 'FOUND' ? 10 : 2;
+    await endWatchLiveActivities(watchLiveProps(job, 1, phase, message), keepMinutes);
+  },
+
+  /** iOS: 앱이 활성화되면 잠금화면에 남겨 둔 FOUND/ENDED Live Activity를 바로 내린다. */
+  async dismissLingeringWatchActivities(): Promise<void> {
+    if (Platform.OS !== 'ios' || lingeringWatchActivities.length === 0) return;
+    const list = lingeringWatchActivities;
+    lingeringWatchActivities = [];
+    await Promise.all(list.map((instance) => instance.end('immediate').catch(() => {})));
+  },
+
+  /**
    * 도서관 감시 Ongoing 알림 취소
    */
-  async cancelWatchActivity(): Promise<void> {
+  async cancelWatchActivity(jobId?: string): Promise<void> {
+    if (Platform.OS === 'ios') {
+      await endWatchLiveActivities();
+      return;
+    }
     try {
-      if (Platform.OS === 'android') {
-        await notifee.stopForegroundService().catch(() => {});
+      if (Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable()) {
+        if (jobId) {
+          IntipAndroidLiveUpdate.stopLiveUpdate(getLibraryWatchNotificationIntId(jobId));
+        } else {
+          const activeIds = IntipAndroidLiveUpdate.getActiveSessionIds();
+          for (const id of activeIds) {
+            if (id >= LIBRARY_WATCH_INT_ID_MIN && id < LIBRARY_WATCH_INT_ID_MIN + LIBRARY_WATCH_INT_ID_RANGE) {
+              IntipAndroidLiveUpdate.stopLiveUpdate(id);
+            }
+          }
+        }
       }
-      await notifee.cancelNotification(LIBRARY_WATCH_NOTIFICATION_ID);
+      await stopNotifeeForegroundServiceSafely(LIBRARY_WATCH_NOTIFICATION_ID);
     } catch (e) {
       console.warn('[LibraryOngoingService] 감시 알림 취소 실패:', e);
     }
@@ -172,12 +405,56 @@ export const LibraryOngoingService = {
       120;
     const elapsedMinutes = Math.max(0, totalMinutes - remainingMinutes);
 
-    const title = `🪑 [${session.roomName}] ${session.seatNo}번 좌석 이용 중`;
+    const title = `[${session.roomName}] ${session.seatNo}번 좌석 이용 중`;
     const subtitle = '도서관 좌석 이용';
     const hours = Math.floor(remainingMinutes / 60);
     const mins = remainingMinutes % 60;
     const timeFormatted = hours > 0 ? `${hours}시간 ${mins}분` : `${mins}분`;
     const body = `남은 이용 시간: ${timeFormatted} (만료 시각: ${new Date(session.endTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })})`;
+
+    if (Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable()) {
+      try {
+        const shortText =
+          remainingMinutes <= 0
+            ? '곧 만료'
+            : hours > 0
+            ? `${hours}h ${mins}m`
+            : `${remainingMinutes}분 남음`;
+        const progress = Math.min(
+          100,
+          Math.max(0, Math.round((elapsedMinutes / Math.max(1, totalMinutes)) * 100)),
+        );
+
+        IntipAndroidLiveUpdate.startOrUpdateLiveUpdate({
+          id: LIBRARY_SEAT_SESSION_INT_ID,
+          sessionType: 'LIBRARY_SEAT_SESSION',
+          channelId: LIVE_UPDATE_NOWBAR_CHANNEL_ID,
+          channelName: '실시간 알림 (나우 바)',
+          title,
+          text: `${timeFormatted} 남음\n퇴실 전 연장 또는 반납할 수 있어요`,
+          details: '퇴실 전 연장 또는 반납할 수 있어요',
+          shortCriticalText: shortText.slice(0, 7),
+          progress,
+          segments: [{ length: 100, color: '#043799' }],
+          startTimestamp: session.startTime,
+          endTimestamp: session.endTime,
+          targetTimestamp: session.endTime,
+          durationMinutes: totalMinutes,
+          phase: 'ONGOING',
+          ongoing: true,
+          silent: false,
+          roomId: session.roomId,
+          roomName: session.roomName,
+          seatId: session.seatId,
+          seatNo: session.seatNo,
+          deepLinkPath: '/services/library?tab=my',
+          accentColor: '#043799',
+        });
+        return;
+      } catch (e) {
+        console.warn('[LibraryOngoingService] 좌석 세션 LiveUpdate 실패, Notifee로 폴백:', e);
+      }
+    }
 
     try {
       await this.ensureChannels();
@@ -244,10 +521,10 @@ export const LibraryOngoingService = {
    */
   async cancelActiveSeatSession(): Promise<void> {
     try {
-      if (Platform.OS === 'android') {
-        await notifee.stopForegroundService().catch(() => {});
+      if (Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable()) {
+        IntipAndroidLiveUpdate.stopLiveUpdate(LIBRARY_SEAT_SESSION_INT_ID);
       }
-      await notifee.cancelNotification(LIBRARY_SEAT_SESSION_NOTIFICATION_ID);
+      await stopNotifeeForegroundServiceSafely(LIBRARY_SEAT_SESSION_NOTIFICATION_ID);
     } catch (e) {
       console.warn('[LibraryOngoingService] 좌석 세션 알림 취소 실패:', e);
     }
@@ -314,8 +591,11 @@ export const LibraryOngoingService = {
         // 반납 완료 팝업 알림
         await notifee.displayNotification({
           id: 'library_return_success',
-          title: '✅ 도서관 좌석 반납 완료',
+          title: '도서관 좌석 반납 완료',
           body: '좌석이 정상적으로 반납되었습니다. 이용해 주셔서 감사합니다.',
+          data: {
+            path: '/services/library?tab=my',
+          },
           android: {
             channelId: LIBRARY_SEAT_SESSION_CHANNEL_ID,
             pressAction: { id: 'default' },

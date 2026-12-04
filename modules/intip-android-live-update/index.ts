@@ -1,11 +1,19 @@
 import { Platform } from 'react-native';
 import IntipAndroidLiveUpdateModule, {
+  CompletedWatchEvent,
   LiveUpdateOptions,
   LiveUpdateResult,
   LiveUpdateSegment,
+  LiveUpdateSessionType,
 } from './src/IntipAndroidLiveUpdateModule';
 
-export { LiveUpdateOptions, LiveUpdateResult, LiveUpdateSegment };
+export {
+  CompletedWatchEvent,
+  LiveUpdateOptions,
+  LiveUpdateResult,
+  LiveUpdateSegment,
+  LiveUpdateSessionType,
+};
 
 export const IntipAndroidLiveUpdate = {
   /**
@@ -103,6 +111,48 @@ export const IntipAndroidLiveUpdate = {
       return IntipAndroidLiveUpdateModule.markDismissed(sessionKey);
     } catch {
       return false;
+    }
+  },
+
+  /**
+   * Android 네이티브 Foreground Service + AlarmManager 기반 실시간 알림 사용 가능 여부 (API 26+)
+   */
+  isNativeServiceAvailable(): boolean {
+    if (Platform.OS !== 'android' || !IntipAndroidLiveUpdateModule) {
+      return false;
+    }
+    try {
+      return IntipAndroidLiveUpdateModule.isNativeServiceAvailable?.() ?? false;
+    } catch {
+      return false;
+    }
+  },
+
+  /**
+   * 현재 네이티브에 등록된 활성 세션 ID 목록 조회
+   */
+  getActiveSessionIds(): number[] {
+    if (Platform.OS !== 'android' || !IntipAndroidLiveUpdateModule) {
+      return [];
+    }
+    try {
+      return IntipAndroidLiveUpdateModule.getActiveSessionIds?.() ?? [];
+    } catch {
+      return [];
+    }
+  },
+
+  /**
+   * 네이티브 폴러에서 완료/만료/취소 처리된 감시 이벤트 큐 소비
+   */
+  consumeCompletedWatchEvents(): CompletedWatchEvent[] {
+    if (Platform.OS !== 'android' || !IntipAndroidLiveUpdateModule) {
+      return [];
+    }
+    try {
+      return IntipAndroidLiveUpdateModule.consumeCompletedWatchEvents?.() ?? [];
+    } catch {
+      return [];
     }
   },
 };

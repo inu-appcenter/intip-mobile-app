@@ -5,6 +5,18 @@ export interface LiveUpdateSegment {
   color?: string;
 }
 
+export type LiveUpdateSessionType =
+  | 'TIMETABLE'
+  | 'LIBRARY_WATCH'
+  | 'LIBRARY_SEAT_SESSION'
+  | 'GENERIC';
+
+export interface CompletedWatchEvent {
+  jobId: string;
+  status: 'NOTIFIED' | 'EXPIRED' | 'CANCELLED';
+  timestamp: number;
+}
+
 export interface LiveUpdateOptions {
   id?: number;
   channelId?: string;
@@ -30,6 +42,20 @@ export interface LiveUpdateOptions {
   ongoing?: boolean;
   ongoingEnabled?: boolean;
   silent?: boolean;
+  sessionType?: LiveUpdateSessionType;
+  jobId?: string;
+  watchType?: 'SPECIFIC_SEAT_SNIPER' | 'STUDY_ROOM_SNIPER';
+  roomId?: number;
+  roomName?: string;
+  seatId?: number;
+  seatNo?: string;
+  hopeDate?: string;
+  targetHour?: number;
+  targetName?: string;
+  authToken?: string;
+  pollCount?: number;
+  deepLinkPath?: string;
+  accentColor?: string;
 }
 
 export interface LiveUpdateResult {
@@ -41,7 +67,10 @@ export interface LiveUpdateResult {
 
 declare class IntipAndroidLiveUpdateModule extends NativeModule {
   isSupported(): boolean;
+  isNativeServiceAvailable(): boolean;
   canPostPromoted(): boolean;
+  getActiveSessionIds(): number[];
+  consumeCompletedWatchEvents(): CompletedWatchEvent[];
   startOrUpdateLiveUpdate(options: LiveUpdateOptions): LiveUpdateResult;
   stopLiveUpdate(id: number): boolean;
   resetDismissed(): boolean;
