@@ -47,6 +47,10 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
     inputs:
       # GitHub UI 드롭다운에 이 문자열이 그대로 노출되니 짧게 유지한다. 각
       # 잡의 if는 이 문자열 앞부분(startsWith/contains)으로 실행 여부를
@@ -107,12 +111,13 @@ jobs:
           # npm 10 과 11 은 optional peer 를 lockfile 에 다르게 기록해서,
           # 버전이 어긋나면 `npm ci` 가 EUSAGE 로 떨어진다.
           node-version: 24.22.1
-          # GitHub-hosted 러너는 매번 새 머신이라 ~/.npm 을 캐시한다. 캐시는
-          # lockfile 해시가 키라 저장(업로드)은 lockfile이 바뀐 첫 실행에서만 한다.
           cache: npm
+          registry-url: "https://npm.pkg.github.com"
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Lint
         run: npm run lint
@@ -241,13 +246,14 @@ jobs:
           # npm 10 과 11 은 optional peer 를 lockfile 에 다르게 기록해서,
           # 버전이 어긋나면 `npm ci` 가 EUSAGE 로 떨어진다.
           node-version: 24.22.1
-          # GitHub-hosted 러너는 매번 새 머신이라 ~/.npm 을 캐시한다. 캐시는
-          # lockfile 해시가 키라 저장(업로드)은 lockfile이 바뀐 첫 실행에서만 한다.
           cache: npm
+          registry-url: "https://npm.pkg.github.com"
 
       - name: Install dependencies
         if: steps.native_guard.outputs.changed != 'true'
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # app.json points `googleServicesFile` at these on both platforms and
       # they're gitignored, so the app config can't resolve without them.
