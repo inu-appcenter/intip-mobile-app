@@ -8,13 +8,24 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 const val TAG = "IntipLiveUpdate"
 const val ACTION_TICK = "expo.modules.androidliveupdate.ACTION_TICK"
 const val ACTION_DISMISS = "expo.modules.androidliveupdate.ACTION_DISMISS"
+const val ACTION_CANCEL_SESSION = "expo.modules.androidliveupdate.ACTION_CANCEL_SESSION"
 private const val PREFS_NAME = "intip_live_update_prefs"
+private const val KEY_SESSIONS_JSON = "sessions_json"
+private const val KEY_COMPLETED_WATCH_EVENTS = "completed_watch_events"
+private const val KEY_DISMISSED_SESSION = "dismissedSessionKey"
 
 data class LiveUpdateSession(
   val id: Int,
@@ -34,98 +45,325 @@ data class LiveUpdateSession(
   val segmentsRaw: List<Map<String, Any?>>?,
   val ongoing: Boolean,
   val ongoingEnabled: Boolean = false,
-  val silent: Boolean = false
-)
+  val silent: Boolean = false,
+  val sessionType: String = "TIMETABLE", // "TIMETABLE" | "LIBRARY_WATCH" | "LIBRARY_SEAT_SESSION" | "GENERIC"
+  val jobId: String? = null,
+  val watchType: String? = null, // "SPECIFIC_SEAT_SNIPER" | "STUDY_ROOM_SNIPER"
+  val roomId: Int? = null,
+  val roomName: String? = null,
+  val seatId: Int? = null,
+  val seatNo: String? = null,
+  val hopeDate: String? = null,
+  val targetHour: Int? = null,
+  val targetName: String? = null,
+  val authToken: String? = null,
+  val pollCount: Int = 0,
+  val lastPollTimestamp: Long = 0L,
+  val deepLinkPath: String? = null,
+  val accentColor: String? = null
+) {
+  fun toJson(): JSONObject {
+    val obj = JSONObject()
+    obj.put("id", id)
+    obj.put("channelId", channelId)
+    obj.put("channelName", channelName)
+    obj.put("title", title)
+    if (courseTitle != null) obj.put("courseTitle", courseTitle)
+    if (details != null) obj.put("details", details)
+    if (timeRange != null) obj.put("timeRange", timeRange)
+    if (locationAndProf != null) obj.put("locationAndProf", locationAndProf)
+    obj.put("phase", phase)
+    if (startTimestamp != null) obj.put("startTimestamp", startTimestamp)
+    if (endTimestamp != null) obj.put("endTimestamp", endTimestamp)
+    if (targetTimestamp != null) obj.put("targetTimestamp", targetTimestamp)
+    obj.put("leadTimeMinutes", leadTimeMinutes)
+    obj.put("durationMinutes", durationMinutes)
+    if (!segmentsRaw.isNullOrEmpty()) {
+      val arr = JSONArray()
+      for (seg in segmentsRaw) {
+        val segObj = JSONObject()
+        seg["length"]?.let { segObj.put("length", it) }
+        seg["color"]?.let { segObj.put("color", it) }
+        arr.put(segObj)
+      }
+      obj.put("segmentsRaw", arr)
+    }
+    obj.put("ongoing", ongoing)
+    obj.put("ongoingEnabled", ongoingEnabled)
+    obj.put("silent", silent)
+    obj.put("sessionType", sessionType)
+    if (jobId != null) obj.put("jobId", jobId)
+    if (watchType != null) obj.put("watchType", watchType)
+    if (roomId != null) obj.put("roomId", roomId)
+    if (roomName != null) obj.put("roomName", roomName)
+    if (seatId != null) obj.put("seatId", seatId)
+    if (seatNo != null) obj.put("seatNo", seatNo)
+    if (hopeDate != null) obj.put("hopeDate", hopeDate)
+    if (targetHour != null) obj.put("targetHour", targetHour)
+    if (targetName != null) obj.put("targetName", targetName)
+    if (authToken != null) obj.put("authToken", authToken)
+    obj.put("pollCount", pollCount)
+    obj.put("lastPollTimestamp", lastPollTimestamp)
+    if (deepLinkPath != null) obj.put("deepLinkPath", deepLinkPath)
+    if (accentColor != null) obj.put("accentColor", accentColor)
+    return obj
+  }
+
+  companion object {
+    fun fromJson(obj: JSONObject): LiveUpdateSession {
+      val phase = obj.optString("phase", "ONGOING")
+      val segArr = obj.optJSONArray("segmentsRaw")
+      val segments: List<Map<String, Any?>>? = if (segArr != null && segArr.length() > 0) {
+        (0 until segArr.length()).mapNotNull { idx ->
+          val segObj = segArr.optJSONObject(idx) ?: return@mapNotNull null
+          val map = mutableMapOf<String, Any?>()
+          if (segObj.has("length")) map["length"] = segObj.optInt("length", 100)
+          if (segObj.has("color") && !segObj.isNull("color")) map["color"] = segObj.optString("color")
+          map
+        }
+      } else {
+        null
+      }
+
+      val accentColor = if (obj.has("accentColor") && !obj.isNull("accentColor")) obj.optString("accentColor") else null
+      val defaultColor = accentColor ?: if (phase.equals("UPCOMING", ignoreCase = true)) "#5B8DEF" else "#043799"
+      val resolvedSegments = segments ?: listOf(mapOf("length" to 100, "color" to defaultColor))
+
+      return LiveUpdateSession(
+        id = obj.getInt("id"),
+        channelId = obj.optString("channelId", "live_update_nowbar"),
+        channelName = obj.optString("channelName", "실시간 알림 (나우 바)"),
+        title = obj.optString("title", ""),
+        courseTitle = if (obj.has("courseTitle") && !obj.isNull("courseTitle")) obj.optString("courseTitle") else null,
+        details = if (obj.has("details") && !obj.isNull("details")) obj.optString("details") else null,
+        timeRange = if (obj.has("timeRange") && !obj.isNull("timeRange")) obj.optString("timeRange") else null,
+        locationAndProf = if (obj.has("locationAndProf") && !obj.isNull("locationAndProf")) obj.optString("locationAndProf") else null,
+        phase = phase,
+        startTimestamp = if (obj.has("startTimestamp") && !obj.isNull("startTimestamp")) obj.optLong("startTimestamp").takeIf { it > 0L } else null,
+        endTimestamp = if (obj.has("endTimestamp") && !obj.isNull("endTimestamp")) obj.optLong("endTimestamp").takeIf { it > 0L } else null,
+        targetTimestamp = if (obj.has("targetTimestamp") && !obj.isNull("targetTimestamp")) obj.optLong("targetTimestamp").takeIf { it > 0L } else null,
+        leadTimeMinutes = obj.optInt("leadTimeMinutes", 15),
+        durationMinutes = obj.optInt("durationMinutes", 75),
+        segmentsRaw = resolvedSegments,
+        ongoing = obj.optBoolean("ongoing", false),
+        ongoingEnabled = obj.optBoolean("ongoingEnabled", false),
+        silent = obj.optBoolean("silent", false),
+        sessionType = obj.optString("sessionType", "TIMETABLE"),
+        jobId = if (obj.has("jobId") && !obj.isNull("jobId")) obj.optString("jobId") else null,
+        watchType = if (obj.has("watchType") && !obj.isNull("watchType")) obj.optString("watchType") else null,
+        roomId = if (obj.has("roomId") && !obj.isNull("roomId")) obj.optInt("roomId") else null,
+        roomName = if (obj.has("roomName") && !obj.isNull("roomName")) obj.optString("roomName") else null,
+        seatId = if (obj.has("seatId") && !obj.isNull("seatId")) obj.optInt("seatId") else null,
+        seatNo = if (obj.has("seatNo") && !obj.isNull("seatNo")) obj.optString("seatNo") else null,
+        hopeDate = if (obj.has("hopeDate") && !obj.isNull("hopeDate")) obj.optString("hopeDate") else null,
+        targetHour = if (obj.has("targetHour") && !obj.isNull("targetHour")) obj.optInt("targetHour") else null,
+        targetName = if (obj.has("targetName") && !obj.isNull("targetName")) obj.optString("targetName") else null,
+        authToken = if (obj.has("authToken") && !obj.isNull("authToken")) obj.optString("authToken") else null,
+        pollCount = obj.optInt("pollCount", 0),
+        lastPollTimestamp = obj.optLong("lastPollTimestamp", 0L),
+        deepLinkPath = if (obj.has("deepLinkPath") && !obj.isNull("deepLinkPath")) obj.optString("deepLinkPath") else null,
+        accentColor = accentColor
+      )
+    }
+  }
+}
 
 object LiveUpdateManager {
+
+  private fun readSessionMap(context: Context): JSONObject {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_SESSIONS_JSON, null)
+    if (raw != null) {
+      return try {
+        JSONObject(raw)
+      } catch (_: Exception) {
+        JSONObject()
+      }
+    }
+
+    // Legacy single-session migration
+    val legacyId = prefs.getInt("id", -1)
+    if (legacyId != -1 && prefs.getBoolean("ongoing", false)) {
+      val phase = prefs.getString("phase", "ONGOING") ?: "ONGOING"
+      val segmentsColor = if (phase.equals("UPCOMING", ignoreCase = true)) "#5B8DEF" else "#043799"
+      val legacySession = LiveUpdateSession(
+        id = legacyId,
+        channelId = prefs.getString("channelId", "live_update_nowbar") ?: "live_update_nowbar",
+        channelName = prefs.getString("channelName", "실시간 알림 (나우 바)") ?: "실시간 알림 (나우 바)",
+        title = prefs.getString("title", "") ?: "",
+        courseTitle = prefs.getString("courseTitle", null),
+        details = prefs.getString("details", null),
+        timeRange = prefs.getString("timeRange", null),
+        locationAndProf = prefs.getString("locationAndProf", null),
+        phase = phase,
+        startTimestamp = prefs.getLong("startTimestamp", 0L).takeIf { it > 0L },
+        endTimestamp = prefs.getLong("endTimestamp", 0L).takeIf { it > 0L },
+        targetTimestamp = prefs.getLong("targetTimestamp", 0L).takeIf { it > 0L },
+        leadTimeMinutes = prefs.getInt("leadTimeMinutes", 15),
+        durationMinutes = prefs.getInt("durationMinutes", 75),
+        segmentsRaw = listOf(mapOf("length" to 100, "color" to segmentsColor)),
+        ongoing = true,
+        ongoingEnabled = prefs.getBoolean("ongoingEnabled", false),
+        silent = prefs.getBoolean("silent", false)
+      )
+      val map = JSONObject()
+      map.put(legacyId.toString(), legacySession.toJson())
+      prefs.edit().putString(KEY_SESSIONS_JSON, map.toString()).apply()
+      return map
+    }
+
+    return JSONObject()
+  }
 
   @Synchronized
   fun saveSession(context: Context, session: LiveUpdateSession) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().apply {
-      putInt("id", session.id)
-      putString("channelId", session.channelId)
-      putString("channelName", session.channelName)
-      putString("title", session.title)
-      putString("courseTitle", session.courseTitle)
-      putString("details", session.details)
-      putString("timeRange", session.timeRange)
-      putString("locationAndProf", session.locationAndProf)
-      putString("phase", session.phase)
-      putLong("startTimestamp", session.startTimestamp ?: 0L)
-      putLong("endTimestamp", session.endTimestamp ?: 0L)
-      putLong("targetTimestamp", session.targetTimestamp ?: 0L)
-      putInt("leadTimeMinutes", session.leadTimeMinutes)
-      putInt("durationMinutes", session.durationMinutes)
-      putBoolean("ongoing", session.ongoing)
-      putBoolean("ongoingEnabled", session.ongoingEnabled)
-      putBoolean("silent", session.silent)
-      apply()
+    val map = readSessionMap(context)
+    map.put(session.id.toString(), session.toJson())
+    prefs.edit().putString(KEY_SESSIONS_JSON, map.toString()).apply()
+  }
+
+  @Synchronized
+  fun removeSession(context: Context, id: Int) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val map = readSessionMap(context)
+    map.remove(id.toString())
+    prefs.edit().putString(KEY_SESSIONS_JSON, map.toString()).apply()
+  }
+
+  @Synchronized
+  fun loadSession(context: Context, id: Int? = null): LiveUpdateSession? {
+    val map = readSessionMap(context)
+    if (id != null) {
+      val obj = map.optJSONObject(id.toString()) ?: return null
+      val session = LiveUpdateSession.fromJson(obj)
+      return if (session.ongoing) session else null
+    }
+    val keys = map.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val obj = map.optJSONObject(key) ?: continue
+      val session = LiveUpdateSession.fromJson(obj)
+      if (session.ongoing) return session
+    }
+    return null
+  }
+
+  @Synchronized
+  fun loadAllSessions(context: Context): List<LiveUpdateSession> {
+    val map = readSessionMap(context)
+    val result = ArrayList<LiveUpdateSession>()
+    val keys = map.keys()
+    while (keys.hasNext()) {
+      val key = keys.next()
+      val obj = map.optJSONObject(key) ?: continue
+      try {
+        val session = LiveUpdateSession.fromJson(obj)
+        if (session.ongoing) {
+          result.add(session)
+        }
+      } catch (e: Exception) {
+        Log.w(TAG, "Skipping malformed session $key", e)
+      }
+    }
+    return result
+  }
+
+  @Synchronized
+  fun recordCompletedWatchEvent(context: Context, jobId: String, status: String) {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_COMPLETED_WATCH_EVENTS, null)
+    val arr = try {
+      if (raw != null) JSONArray(raw) else JSONArray()
+    } catch (_: Exception) {
+      JSONArray()
+    }
+    val event = JSONObject().apply {
+      put("jobId", jobId)
+      put("status", status)
+      put("timestamp", System.currentTimeMillis())
+    }
+    arr.put(event)
+    prefs.edit().putString(KEY_COMPLETED_WATCH_EVENTS, arr.toString()).apply()
+  }
+
+  @Synchronized
+  fun consumeCompletedWatchEvents(context: Context): List<Map<String, Any?>> {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val raw = prefs.getString(KEY_COMPLETED_WATCH_EVENTS, null) ?: return emptyList()
+    prefs.edit().remove(KEY_COMPLETED_WATCH_EVENTS).apply()
+    return try {
+      val arr = JSONArray(raw)
+      (0 until arr.length()).mapNotNull { idx ->
+        val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
+        mapOf(
+          "jobId" to obj.optString("jobId"),
+          "status" to obj.optString("status"),
+          "timestamp" to obj.optLong("timestamp")
+        )
+      }
+    } catch (_: Exception) {
+      emptyList()
     }
   }
 
   @Synchronized
-  fun loadSession(context: Context): LiveUpdateSession? {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val id = prefs.getInt("id", -1)
-    if (id == -1) return null
-    val ongoing = prefs.getBoolean("ongoing", false)
-    if (!ongoing) return null
-
-    val phase = prefs.getString("phase", "ONGOING") ?: "ONGOING"
-    val segmentsColor = if (phase.equals("UPCOMING", ignoreCase = true)) "#5B8DEF" else "#043799"
-    val segmentsRaw = listOf(mapOf("length" to 100, "color" to segmentsColor))
-
-    return LiveUpdateSession(
-      id = id,
-      channelId = prefs.getString("channelId", "live_update_nowbar") ?: "live_update_nowbar",
-      channelName = prefs.getString("channelName", "실시간 알림 (나우 바)") ?: "실시간 알림 (나우 바)",
-      title = prefs.getString("title", "") ?: "",
-      courseTitle = prefs.getString("courseTitle", null),
-      details = prefs.getString("details", null),
-      timeRange = prefs.getString("timeRange", null),
-      locationAndProf = prefs.getString("locationAndProf", null),
-      phase = phase,
-      startTimestamp = prefs.getLong("startTimestamp", 0L).let { if (it > 0L) it else null },
-      endTimestamp = prefs.getLong("endTimestamp", 0L).let { if (it > 0L) it else null },
-      targetTimestamp = prefs.getLong("targetTimestamp", 0L).let { if (it > 0L) it else null },
-      leadTimeMinutes = prefs.getInt("leadTimeMinutes", 15),
-      durationMinutes = prefs.getInt("durationMinutes", 75),
-      segmentsRaw = segmentsRaw,
-      ongoing = ongoing,
-      ongoingEnabled = prefs.getBoolean("ongoingEnabled", false),
-      silent = prefs.getBoolean("silent", false)
-    )
-  }
-
-  @Synchronized
-  fun onDismissedByUser(context: Context) {
-    val session = loadSession(context) ?: return
+  fun onDismissedByUser(context: Context, id: Int? = null) {
+    val session = loadSession(context, id) ?: return
+    if (session.sessionType == "LIBRARY_WATCH" || session.sessionType == "LIBRARY_SEAT_SESSION") {
+      val now = System.currentTimeMillis()
+      val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
+      if (now >= endMs) {
+        if (session.sessionType == "LIBRARY_WATCH") {
+          session.jobId?.let { recordCompletedWatchEvent(context, it, "EXPIRED") }
+        }
+        stopLiveUpdate(context, session.id)
+        return
+      }
+      postSessionNotification(context, session, silent = true)
+      startLiveUpdateService(context, session)
+      scheduleNextAlarm(context, session)
+      Log.i(TAG, "Restored ${session.sessionType} LiveUpdate after user swipe dismiss id=${session.id}")
+      return
+    }
     val sessionKey = "${session.courseTitle}_${session.startTimestamp}"
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().putString("dismissedSessionKey", sessionKey).apply()
-    cancelAlarm(context, session.id)
-    stopLiveUpdateService(context)
+    prefs.edit().putString(KEY_DISMISSED_SESSION, sessionKey).apply()
+    stopLiveUpdate(context, session.id)
     Log.i(TAG, "User dismissed LiveUpdate notification for session: $sessionKey")
   }
 
+  @Synchronized
+  fun onCancelAction(context: Context, id: Int) {
+    val session = loadSession(context, id)
+    if (session != null && session.sessionType == "LIBRARY_WATCH") {
+      session.jobId?.let { recordCompletedWatchEvent(context, it, "CANCELLED") }
+    }
+    stopLiveUpdate(context, id)
+    Log.i(TAG, "User cancelled LiveUpdate via action button id=$id")
+  }
+
   fun isSessionDismissed(context: Context, session: LiveUpdateSession): Boolean {
+    if (session.sessionType != "TIMETABLE") return false
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val dismissedSessionKey = prefs.getString("dismissedSessionKey", null) ?: return false
+    val dismissedSessionKey = prefs.getString(KEY_DISMISSED_SESSION, null) ?: return false
     val currentSessionKey = "${session.courseTitle}_${session.startTimestamp}"
     return currentSessionKey == dismissedSessionKey
   }
 
   fun resetDismissed(context: Context) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().remove("dismissedSessionKey").apply()
+    prefs.edit().remove(KEY_DISMISSED_SESSION).apply()
     Log.i(TAG, "Reset dismissed LiveUpdate session")
   }
 
   fun markDismissed(context: Context, sessionKey: String) {
     val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    prefs.edit().putString("dismissedSessionKey", sessionKey).apply()
-    stopLiveUpdateService(context)
+    prefs.edit().putString(KEY_DISMISSED_SESSION, sessionKey).apply()
+    val timetableSession = loadAllSessions(context).firstOrNull { it.sessionType == "TIMETABLE" }
+    if (timetableSession != null) {
+      stopLiveUpdate(context, timetableSession.id)
+    }
     Log.i(TAG, "Marked LiveUpdate session as dismissed: $sessionKey")
   }
 
@@ -141,7 +379,6 @@ object LiveUpdateManager {
     // 다음 분 00.0초 정각 대비 OS 지연을 상쇄하기 위해 1.5초(-1500ms) 일찍 알람을 트리거
     var msToNextMinute = 60_000L - (now % 60_000L)
     if (msToNextMinute <= 1500L) {
-      // 이미 정각 직전(1.5초 이내)이면 다음 분으로 넘겨서 스케줄링
       msToNextMinute += 60_000L
     }
     val triggerAtMillis = now + (msToNextMinute - 1500L)
@@ -171,7 +408,7 @@ object LiveUpdateManager {
       } else {
         alarmManager.setExact(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
       }
-      Log.d(TAG, "Scheduled next AlarmManager tick at $triggerAtMillis (in ${msToNextMinute / 1000}s)")
+      Log.d(TAG, "Scheduled next AlarmManager tick for id=${session.id} in ${msToNextMinute / 1000}s")
     } catch (e: Exception) {
       Log.w(TAG, "Failed to schedule AlarmManager tick", e)
     }
@@ -198,9 +435,26 @@ object LiveUpdateManager {
     }
   }
 
-  @Synchronized
-  fun onTick(context: Context) {
-    val session = loadSession(context) ?: return
+  fun onTick(context: Context, targetId: Int? = null, allowNetworkPoll: Boolean = true) {
+    val sessions = if (targetId != null) {
+      listOfNotNull(loadSession(context, targetId))
+    } else {
+      loadAllSessions(context)
+    }
+    for (session in sessions) {
+      try {
+        processSessionTick(context, session, allowNetworkPoll)
+      } catch (e: Exception) {
+        Log.e(TAG, "Error processing tick for session id=${session.id}", e)
+      }
+    }
+  }
+
+  private fun processSessionTick(
+    context: Context,
+    session: LiveUpdateSession,
+    allowNetworkPoll: Boolean
+  ) {
     if (isSessionDismissed(context, session)) {
       Log.d(TAG, "Skipping onTick because session is dismissed by user: ${session.courseTitle}")
       return
@@ -208,6 +462,38 @@ object LiveUpdateManager {
 
     val now = System.currentTimeMillis()
 
+    when (session.sessionType) {
+      "LIBRARY_WATCH" -> {
+        val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
+        if (now >= endMs) {
+          Log.i(TAG, "Library watch expired (now >= $endMs), stopping id=${session.id}")
+          session.jobId?.let { recordCompletedWatchEvent(context, it, "EXPIRED") }
+          stopLiveUpdate(context, session.id)
+          return
+        }
+        if (allowNetworkPoll && (now - session.lastPollTimestamp >= 50_000L)) {
+          LibraryWatchPoller.pollOnce(context, session)
+        } else {
+          postSessionNotification(context, session, silent = true)
+          scheduleNextAlarm(context, session)
+        }
+        return
+      }
+
+      "LIBRARY_SEAT_SESSION" -> {
+        val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
+        if (now >= endMs) {
+          Log.i(TAG, "Library seat session expired (now >= $endMs), stopping id=${session.id}")
+          stopLiveUpdate(context, session.id)
+          return
+        }
+        postSessionNotification(context, session, silent = true)
+        scheduleNextAlarm(context, session)
+        return
+      }
+    }
+
+    // Default: TIMETABLE
     if (session.phase.equals("ONGOING", ignoreCase = true)) {
       if (!session.ongoingEnabled) {
         Log.i(TAG, "Class is ongoing and ongoingEnabled is false, stopping LiveUpdate")
@@ -222,38 +508,8 @@ object LiveUpdateManager {
         return
       }
 
-      val remainingMs = maxOf(0L, endMs - now)
-      // 정각 00초 경계에서 ms 반올림 오차로 인해 이전 분으로 머무르지 않도록 500ms 버퍼 반영
-      val remainingMinutes = kotlin.math.max(0, kotlin.math.ceil((remainingMs - 500L) / 60000.0).toInt())
-      val remainingText = if (remainingMinutes <= 0) "곧 종료" else "${remainingMinutes}분 남음"
-
-      val startMs = session.startTimestamp ?: (endMs - session.durationMinutes * 60_000L)
-      val totalDurationMs = maxOf(60_000L, endMs - startMs)
-      val elapsedMs = maxOf(0L, now - startMs)
-      val progress = ((elapsedMs.toDouble() / totalDurationMs) * 100).toInt().coerceIn(0, 100)
-
-      val courseName = session.courseTitle ?: session.title.removePrefix("[수업 중] ").trim()
-      val fullTitle = "[수업 중] $courseName"
-      val timePart = if (!session.timeRange.isNullOrEmpty()) " · ${session.timeRange}" else ""
-      val line1 = "$remainingText$timePart"
-      val line2 = session.locationAndProf ?: session.details ?: ""
-      val cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
-
-      buildAndPostNotification(
-        context = context,
-        id = session.id,
-        channelId = session.channelId,
-        channelName = session.channelName,
-        title = fullTitle,
-        text = cardBody,
-        shortCriticalText = remainingText,
-        progress = progress,
-        segmentsRaw = session.segmentsRaw,
-        ongoing = session.ongoing,
-        silent = true
-      )
+      postSessionNotification(context, session, silent = true)
       scheduleNextAlarm(context, session)
-
     } else if (session.phase.equals("UPCOMING", ignoreCase = true)) {
       val startMs = session.startTimestamp ?: return
       if (now >= startMs) {
@@ -262,7 +518,6 @@ object LiveUpdateManager {
           stopLiveUpdate(context, session.id)
           return
         }
-        // Class begins! Transition session to ONGOING
         val courseName = session.courseTitle ?: session.title.removePrefix("[다음 수업] ").trim()
         val endMs = session.endTimestamp ?: (startMs + session.durationMinutes * 60_000L)
         val ongoingSession = session.copy(
@@ -273,39 +528,11 @@ object LiveUpdateManager {
           segmentsRaw = listOf(mapOf("length" to 100, "color" to "#043799"))
         )
         saveSession(context, ongoingSession)
-        onTick(context)
+        processSessionTick(context, ongoingSession, allowNetworkPoll = false)
         return
       }
 
-      val remainingMs = maxOf(0L, startMs - now)
-      // 정각 00초 경계에서 ms 반올림 오차로 인해 이전 분으로 머무르지 않도록 500ms 버퍼 반영
-      val remainingMinutes = kotlin.math.max(0, kotlin.math.ceil((remainingMs - 500L) / 60000.0).toInt())
-      val remainingText = if (remainingMinutes <= 0 || remainingMs <= 30_000L) "곧 시작" else "${remainingMinutes}분 전"
-
-      val totalLeadMs = maxOf(60_000L, session.leadTimeMinutes * 60_000L)
-      val elapsedLeadMs = maxOf(0L, totalLeadMs - remainingMs)
-      val progress = ((elapsedLeadMs.toDouble() / totalLeadMs) * 100).toInt().coerceIn(0, 100)
-
-      val courseName = session.courseTitle ?: session.title.removePrefix("[다음 수업] ").trim()
-      val fullTitle = "[다음 수업] $courseName"
-      val timePart = if (!session.timeRange.isNullOrEmpty()) " · ${session.timeRange}" else ""
-      val line1 = "$remainingText$timePart"
-      val line2 = session.locationAndProf ?: session.details ?: ""
-      val cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
-
-      buildAndPostNotification(
-        context = context,
-        id = session.id,
-        channelId = session.channelId,
-        channelName = session.channelName,
-        title = fullTitle,
-        text = cardBody,
-        shortCriticalText = remainingText,
-        progress = progress,
-        segmentsRaw = session.segmentsRaw,
-        ongoing = session.ongoing,
-        silent = true
-      )
+      postSessionNotification(context, session, silent = true)
       scheduleNextAlarm(context, session)
     }
   }
@@ -314,39 +541,138 @@ object LiveUpdateManager {
     try {
       val intent = Intent(context, LiveUpdateService::class.java).apply {
         action = LiveUpdateService.ACTION_START
+        putExtra("id", session.id)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         context.startForegroundService(intent)
       } else {
         context.startService(intent)
       }
-      Log.i(TAG, "Requested LiveUpdateService start (adj 200 guard) for id=${session.id}")
+      Log.i(TAG, "Requested LiveUpdateService start for id=${session.id}")
     } catch (e: Exception) {
       Log.w(TAG, "Failed to start LiveUpdateService (background start may be restricted)", e)
     }
   }
 
-  fun stopLiveUpdateService(context: Context) {
+  fun stopLiveUpdateService(context: Context, id: Int? = null) {
     try {
       val intent = Intent(context, LiveUpdateService::class.java).apply {
-        action = LiveUpdateService.ACTION_STOP
+        if (id != null) {
+          action = LiveUpdateService.ACTION_STOP_ID
+          putExtra("id", id)
+        } else {
+          action = LiveUpdateService.ACTION_STOP
+        }
       }
       context.startService(intent)
-      Log.i(TAG, "Requested LiveUpdateService stop")
+      Log.i(TAG, "Requested LiveUpdateService stop (id=$id)")
     } catch (e: Exception) {
       Log.w(TAG, "Failed to stop LiveUpdateService", e)
     }
   }
 
-  fun createNotificationFromSession(context: Context, session: LiveUpdateSession): Notification {
+  private data class RenderedFields(
+    val title: String,
+    val body: String,
+    val shortCriticalText: String,
+    val progress: Int,
+    val segments: List<Map<String, Any?>>?,
+    val cancelActionPendingIntent: PendingIntent? = null,
+    val cancelActionLabel: String? = null
+  )
+
+  private fun formatKstTime(timestampMs: Long): String {
+    val sdf = SimpleDateFormat("HH:mm", Locale.US)
+    sdf.timeZone = TimeZone.getTimeZone("Asia/Seoul")
+    return sdf.format(Date(timestampMs))
+  }
+
+  private fun computeRenderedFields(context: Context, session: LiveUpdateSession): RenderedFields {
     val now = System.currentTimeMillis()
+
+    when (session.sessionType) {
+      "LIBRARY_WATCH" -> {
+        val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
+        val startMs = session.startTimestamp ?: (endMs - session.durationMinutes * 60_000L)
+        val remainingMs = maxOf(0L, endMs - now)
+        val remainingMinutes = kotlin.math.max(0, kotlin.math.ceil((remainingMs - 500L) / 60000.0).toInt())
+        val shortText = if (remainingMinutes <= 0) "곧 종료" else "${remainingMinutes}분 남음"
+        val totalMs = maxOf(60_000L, endMs - startMs)
+        val elapsedMs = maxOf(0L, now - startMs)
+        val progress = ((elapsedMs.toDouble() / totalMs) * 100).toInt().coerceIn(0, 100)
+
+        val isStudy = session.watchType == "STUDY_ROOM_SNIPER"
+        val targetLabel = session.targetName ?: session.title
+        val title = if (isStudy) {
+          "[스터디룸] $targetLabel 취소표 감시"
+        } else {
+          "[열람실] $targetLabel 빈자리 감시"
+        }
+        val pollDisplay = maxOf(1, session.pollCount)
+        val endTimeText = formatKstTime(endMs)
+        val lastCheckedMs = if (session.lastPollTimestamp > 0L) session.lastPollTimestamp else now
+        val lastCheckedText = formatKstTime(lastCheckedMs)
+        val line1 = "$shortText · ${endTimeText}까지"
+        val line2 = "${pollDisplay}회 확인 · ${lastCheckedText} 최근 확인"
+        val body = "$line1\n$line2"
+        val color = session.accentColor ?: "#04B05C"
+        val segments = session.segmentsRaw ?: listOf(mapOf("length" to 100, "color" to color))
+
+        val cancelIntent = Intent(context, LiveUpdateAlarmReceiver::class.java).apply {
+          action = ACTION_CANCEL_SESSION
+          putExtra("id", session.id)
+        }
+        val cancelPendingIntent = PendingIntent.getBroadcast(
+          context,
+          session.id + 12000,
+          cancelIntent,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return RenderedFields(
+          title = title,
+          body = body,
+          shortCriticalText = shortText.take(7),
+          progress = progress,
+          segments = segments,
+          cancelActionPendingIntent = cancelPendingIntent,
+          cancelActionLabel = "감시 중단"
+        )
+      }
+
+      "LIBRARY_SEAT_SESSION" -> {
+        val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
+        val startMs = session.startTimestamp ?: (endMs - session.durationMinutes * 60_000L)
+        val remainingMs = maxOf(0L, endMs - now)
+        val remainingMinutes = kotlin.math.max(0, kotlin.math.ceil((remainingMs - 500L) / 60000.0).toInt())
+        val hours = remainingMinutes / 60
+        val mins = remainingMinutes % 60
+        val shortText = when {
+          remainingMinutes <= 0 -> "곧 만료"
+          hours > 0 -> "${hours}h ${mins}m"
+          else -> "${remainingMinutes}분 남음"
+        }
+        val bodyTime = if (hours > 0) "${hours}시간 ${mins}분 남음" else "${remainingMinutes}분 남음"
+        val totalMs = maxOf(60_000L, endMs - startMs)
+        val elapsedMs = maxOf(0L, now - startMs)
+        val progress = ((elapsedMs.toDouble() / totalMs) * 100).toInt().coerceIn(0, 100)
+        val line2 = session.details ?: "퇴실 전 연장 또는 반납할 수 있어요"
+        val body = "$bodyTime\n$line2"
+        val color = session.accentColor ?: "#043799"
+        val segments = session.segmentsRaw ?: listOf(mapOf("length" to 100, "color" to color))
+
+        return RenderedFields(
+          title = session.title,
+          body = body,
+          shortCriticalText = shortText.take(7),
+          progress = progress,
+          segments = segments
+        )
+      }
+    }
+
+    // Default: TIMETABLE
     val isUpcoming = session.phase.equals("UPCOMING", ignoreCase = true)
-
-    val title: String
-    val cardBody: String
-    val shortCriticalText: String
-    val progress: Int
-
     if (isUpcoming) {
       val startMs = session.startTimestamp ?: (now + session.leadTimeMinutes * 60_000L)
       val remainingMs = maxOf(0L, startMs - now)
@@ -354,15 +680,21 @@ object LiveUpdateManager {
       val remainingText = if (remainingMinutes <= 0 || remainingMs <= 30_000L) "곧 시작" else "${remainingMinutes}분 전"
       val totalLeadMs = maxOf(60_000L, session.leadTimeMinutes * 60_000L)
       val elapsedLeadMs = maxOf(0L, totalLeadMs - remainingMs)
-      progress = ((elapsedLeadMs.toDouble() / totalLeadMs) * 100).toInt().coerceIn(0, 100)
+      val progress = ((elapsedLeadMs.toDouble() / totalLeadMs) * 100).toInt().coerceIn(0, 100)
 
       val courseName = session.courseTitle ?: session.title.removePrefix("[다음 수업] ").trim()
-      title = "[다음 수업] $courseName"
+      val title = "[다음 수업] $courseName"
       val timePart = if (!session.timeRange.isNullOrEmpty()) " · ${session.timeRange}" else ""
       val line1 = "$remainingText$timePart"
       val line2 = session.locationAndProf ?: session.details ?: ""
-      cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
-      shortCriticalText = remainingText
+      val cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
+      return RenderedFields(
+        title = title,
+        body = cardBody,
+        shortCriticalText = remainingText,
+        progress = progress,
+        segments = session.segmentsRaw
+      )
     } else {
       val endMs = session.endTimestamp ?: (now + session.durationMinutes * 60_000L)
       val remainingMs = maxOf(0L, endMs - now)
@@ -371,39 +703,118 @@ object LiveUpdateManager {
       val startMs = session.startTimestamp ?: (endMs - session.durationMinutes * 60_000L)
       val totalDurationMs = maxOf(60_000L, endMs - startMs)
       val elapsedMs = maxOf(0L, now - startMs)
-      progress = ((elapsedMs.toDouble() / totalDurationMs) * 100).toInt().coerceIn(0, 100)
+      val progress = ((elapsedMs.toDouble() / totalDurationMs) * 100).toInt().coerceIn(0, 100)
 
       val courseName = session.courseTitle ?: session.title.removePrefix("[수업 중] ").trim()
-      title = "[수업 중] $courseName"
+      val title = "[수업 중] $courseName"
       val timePart = if (!session.timeRange.isNullOrEmpty()) " · ${session.timeRange}" else ""
       val line1 = "$remainingText$timePart"
       val line2 = session.locationAndProf ?: session.details ?: ""
-      cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
-      shortCriticalText = remainingText
+      val cardBody = if (line2.isNotEmpty()) "$line1\n$line2" else line1
+      return RenderedFields(
+        title = title,
+        body = cardBody,
+        shortCriticalText = remainingText,
+        progress = progress,
+        segments = session.segmentsRaw
+      )
+    }
+  }
+
+  private fun resolveDefaultDeepLinkPath(session: LiveUpdateSession): String? {
+    if (!session.deepLinkPath.isNullOrBlank()) return session.deepLinkPath
+    return when (session.sessionType) {
+      "LIBRARY_WATCH" -> "/home/alert?tab=watch&filter=library&from=library"
+      "LIBRARY_SEAT_SESSION" -> "/services/library?tab=my"
+      "TIMETABLE" -> "/timetable"
+      else -> null
+    }
+  }
+
+  fun buildContentIntent(context: Context, requestCode: Int, deepLinkPath: String?): PendingIntent? {
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+    val normalizedPath = deepLinkPath?.trim()?.takeIf { it.isNotEmpty() }?.let {
+      if (it.startsWith("/")) it else "/$it"
     }
 
+    val intent = if (normalizedPath != null && launchIntent?.component != null) {
+      Intent(Intent.ACTION_VIEW, Uri.parse("intipmobileapp://widget$normalizedPath")).apply {
+        component = launchIntent.component
+        setPackage(context.packageName)
+        addFlags(
+          Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_SINGLE_TOP or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
+        )
+      }
+    } else {
+      launchIntent
+    } ?: return null
+
+    return PendingIntent.getActivity(
+      context,
+      requestCode,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+  }
+
+  fun createNotificationFromSession(context: Context, session: LiveUpdateSession): Notification {
+    val rendered = computeRenderedFields(context, session)
     return buildNotification(
       context = context,
       id = session.id,
       channelId = session.channelId,
       channelName = session.channelName,
-      title = title,
-      text = cardBody,
-      shortCriticalText = shortCriticalText,
-      progress = progress,
-      segmentsRaw = session.segmentsRaw,
+      title = rendered.title,
+      text = rendered.body,
+      shortCriticalText = rendered.shortCriticalText,
+      progress = rendered.progress,
+      segmentsRaw = rendered.segments,
       targetTimestamp = session.targetTimestamp,
       showChronometer = false,
       showWhen = false,
       ongoing = session.ongoing,
-      silent = session.silent
+      silent = session.silent,
+      cancelActionPendingIntent = rendered.cancelActionPendingIntent,
+      cancelActionLabel = rendered.cancelActionLabel,
+      deepLinkPath = resolveDefaultDeepLinkPath(session)
+    )
+  }
+
+  fun postSessionNotification(
+    context: Context,
+    session: LiveUpdateSession,
+    silent: Boolean = session.silent
+  ): Boolean {
+    val rendered = computeRenderedFields(context, session)
+    return buildAndPostNotification(
+      context = context,
+      id = session.id,
+      channelId = session.channelId,
+      channelName = session.channelName,
+      title = rendered.title,
+      text = rendered.body,
+      shortCriticalText = rendered.shortCriticalText,
+      progress = rendered.progress,
+      segmentsRaw = rendered.segments,
+      targetTimestamp = session.targetTimestamp,
+      showChronometer = false,
+      showWhen = false,
+      ongoing = session.ongoing,
+      silent = silent,
+      cancelActionPendingIntent = rendered.cancelActionPendingIntent,
+      cancelActionLabel = rendered.cancelActionLabel,
+      deepLinkPath = resolveDefaultDeepLinkPath(session)
     )
   }
 
   fun stopLiveUpdate(context: Context, id: Int): Boolean {
     cancelAlarm(context, id)
-    clearSession(context)
-    stopLiveUpdateService(context)
+    removeSession(context, id)
+    if (LiveUpdateService.isRunning) {
+      stopLiveUpdateService(context, id)
+    }
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     return try {
       notificationManager.cancel(id)
@@ -430,7 +841,10 @@ object LiveUpdateManager {
     showChronometer: Boolean = false,
     showWhen: Boolean = false,
     ongoing: Boolean = true,
-    silent: Boolean = false
+    silent: Boolean = false,
+    cancelActionPendingIntent: PendingIntent? = null,
+    cancelActionLabel: String? = null,
+    deepLinkPath: String? = null
   ): Notification {
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val actualChannelId = if (silent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) "${channelId}_silent" else channelId
@@ -455,14 +869,7 @@ object LiveUpdateManager {
     val iconRes = if (context.applicationInfo.icon != 0) context.applicationInfo.icon else android.R.drawable.sym_def_app_icon
     builder.setSmallIcon(iconRes)
 
-    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-    if (launchIntent != null) {
-      val pendingIntent = PendingIntent.getActivity(
-        context,
-        id,
-        launchIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-      )
+    buildContentIntent(context, id, deepLinkPath)?.let { pendingIntent ->
       builder.setContentIntent(pendingIntent)
     }
 
@@ -477,6 +884,11 @@ object LiveUpdateManager {
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
     )
     builder.setDeleteIntent(deletePendingIntent)
+
+    if (cancelActionPendingIntent != null && !cancelActionLabel.isNullOrEmpty()) {
+      @Suppress("DEPRECATION")
+      builder.addAction(0, cancelActionLabel, cancelActionPendingIntent)
+    }
 
     builder.setCategory(if (progress != null) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_EVENT)
 
@@ -539,7 +951,10 @@ object LiveUpdateManager {
     showChronometer: Boolean = false,
     showWhen: Boolean = false,
     ongoing: Boolean = true,
-    silent: Boolean = false
+    silent: Boolean = false,
+    cancelActionPendingIntent: PendingIntent? = null,
+    cancelActionLabel: String? = null,
+    deepLinkPath: String? = null
   ): Boolean {
     val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     val notification = buildNotification(
@@ -557,20 +972,24 @@ object LiveUpdateManager {
       showChronometer = showChronometer,
       showWhen = showWhen,
       ongoing = ongoing,
-      silent = silent
+      silent = silent,
+      cancelActionPendingIntent = cancelActionPendingIntent,
+      cancelActionLabel = cancelActionLabel,
+      deepLinkPath = deepLinkPath
     )
     val promotable = checkPromotableCharacteristics(notification)
     notificationManager.notify(id, notification)
-    dismissDuplicateFCMNotificationIfNeeded(notificationManager)
+    dismissDuplicateFCMNotificationIfNeeded(context, notificationManager)
     return promotable ?: false
   }
 
-  fun dismissDuplicateFCMNotificationIfNeeded(notificationManager: NotificationManager) {
+  fun dismissDuplicateFCMNotificationIfNeeded(context: Context, notificationManager: NotificationManager) {
     try {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val activeIds = loadAllSessions(context).map { it.id }.toSet() + 1001
         val active = notificationManager.activeNotifications
         for (sbn in active) {
-          if (sbn.id == 1001) continue // Skip our own LiveUpdate notification
+          if (sbn.id in activeIds) continue
           val notif = sbn.notification ?: continue
           val notifTitle = notif.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
           val notifText = notif.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
@@ -588,6 +1007,10 @@ object LiveUpdateManager {
     } catch (e: Exception) {
       Log.w(TAG, "Failed to dismiss duplicate FCM notification", e)
     }
+  }
+
+  fun isNativeServiceAvailable(): Boolean {
+    return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
   }
 
   fun isLiveUpdateSupported(): Boolean {

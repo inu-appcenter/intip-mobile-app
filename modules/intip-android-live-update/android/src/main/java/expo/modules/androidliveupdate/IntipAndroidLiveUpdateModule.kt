@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.util.Log
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.concurrent.Executors
 
 class IntipAndroidLiveUpdateModule : Module() {
   private val context: Context
@@ -19,15 +20,19 @@ class IntipAndroidLiveUpdateModule : Module() {
     get() = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
   private var isReceiverRegistered = false
+  private val refreshExecutor = Executors.newSingleThreadExecutor()
 
   private val screenReceiver = object : BroadcastReceiver() {
     override fun onReceive(ctx: Context?, intent: Intent?) {
+      val appCtx = ctx?.applicationContext ?: return
       when (intent?.action) {
         Intent.ACTION_SCREEN_ON,
         Intent.ACTION_USER_PRESENT,
         Intent.ACTION_TIME_TICK -> {
-          Log.d(TAG, "Screen or time tick event received (${intent.action}), refreshing LiveUpdate")
-          ctx?.let { LiveUpdateManager.onTick(it) }
+          Log.d(TAG, "Screen or time tick event received (${intent.action}), refreshing LiveUpdate UI")
+          refreshExecutor.execute {
+            LiveUpdateManager.onTick(appCtx, targetId = null, allowNetworkPoll = false)
+          }
         }
       }
     }
@@ -38,14 +43,27 @@ class IntipAndroidLiveUpdateModule : Module() {
 
     OnDestroy {
       unregisterScreenReceiverIfNeeded()
+      refreshExecutor.shutdownNow()
     }
 
     Function("isSupported") {
       LiveUpdateManager.isLiveUpdateSupported()
     }
 
+    Function("isNativeServiceAvailable") {
+      LiveUpdateManager.isNativeServiceAvailable()
+    }
+
     Function("canPostPromoted") {
       LiveUpdateManager.canPostPromotedNotifications(notificationManager)
+    }
+
+    Function("getActiveSessionIds") {
+      LiveUpdateManager.loadAllSessions(context).map { it.id }
+    }
+
+    Function("consumeCompletedWatchEvents") {
+      LiveUpdateManager.consumeCompletedWatchEvents(context)
     }
 
     Function("startOrUpdateLiveUpdate") { options: Map<String, Any?> ->
@@ -74,6 +92,23 @@ class IntipAndroidLiveUpdateModule : Module() {
         val ongoingEnabled = options["ongoingEnabled"] as? Boolean ?: false
         val silent = options["silent"] as? Boolean ?: false
 
+        val sessionType = options["sessionType"] as? String ?: "TIMETABLE"
+        val jobId = options["jobId"] as? String
+        val watchType = options["watchType"] as? String
+        val roomId = (options["roomId"] as? Number)?.toInt()
+        val roomName = options["roomName"] as? String
+        val seatId = (options["seatId"] as? Number)?.toInt()
+        val seatNo = options["seatNo"] as? String
+        val hopeDate = options["hopeDate"] as? String
+        val targetHour = (options["targetHour"] as? Number)?.toInt()
+        val targetName = options["targetName"] as? String
+        val authToken = options["authToken"] as? String
+        val pollCount = (options["pollCount"] as? Number)?.toInt() ?: 0
+        val deepLinkPath = options["deepLinkPath"] as? String
+        val accentColor = options["accentColor"] as? String
+
+        val existing = LiveUpdateManager.loadSession(context, id)
+
         val session = LiveUpdateSession(
           id = id,
           channelId = channelId,
@@ -92,25 +127,45 @@ class IntipAndroidLiveUpdateModule : Module() {
           segmentsRaw = segmentsRaw,
           ongoing = ongoing,
           ongoingEnabled = ongoingEnabled,
-          silent = silent
+          silent = silent,
+          sessionType = sessionType,
+          jobId = jobId,
+          watchType = watchType,
+          roomId = roomId,
+          roomName = roomName,
+          seatId = seatId,
+          seatNo = seatNo,
+          hopeDate = hopeDate,
+          targetHour = targetHour,
+          targetName = targetName,
+          authToken = authToken ?: existing?.authToken,
+          pollCount = maxOf(pollCount, existing?.pollCount ?: 0),
+          lastPollTimestamp = existing?.lastPollTimestamp ?: if (sessionType == "LIBRARY_WATCH") System.currentTimeMillis() else 0L,
+          deepLinkPath = deepLinkPath,
+          accentColor = accentColor
         )
 
-        val promotable = LiveUpdateManager.buildAndPostNotification(
-          context = context,
-          id = id,
-          channelId = channelId,
-          channelName = channelName,
-          title = title,
-          text = text,
-          shortCriticalText = shortCriticalText,
-          progress = progress,
-          segmentsRaw = segmentsRaw,
-          targetTimestamp = targetTimestamp,
-          showChronometer = showChronometer,
-          showWhen = showWhen,
-          ongoing = ongoing,
-          silent = silent
-        )
+        val promotable = if (sessionType == "TIMETABLE" || sessionType == "GENERIC") {
+          LiveUpdateManager.buildAndPostNotification(
+            context = context,
+            id = id,
+            channelId = channelId,
+            channelName = channelName,
+            title = title,
+            text = text,
+            shortCriticalText = shortCriticalText,
+            progress = progress,
+            segmentsRaw = segmentsRaw,
+            targetTimestamp = targetTimestamp,
+            showChronometer = showChronometer,
+            showWhen = showWhen,
+            ongoing = ongoing,
+            silent = silent,
+            deepLinkPath = deepLinkPath ?: if (sessionType == "TIMETABLE") "/timetable" else null
+          )
+        } else {
+          LiveUpdateManager.postSessionNotification(context, session, silent = silent)
+        }
 
         if (ongoing) {
           LiveUpdateManager.saveSession(context, session)
@@ -119,7 +174,9 @@ class IntipAndroidLiveUpdateModule : Module() {
           registerScreenReceiverIfNeeded()
         } else {
           LiveUpdateManager.stopLiveUpdate(context, id)
-          unregisterScreenReceiverIfNeeded()
+          if (LiveUpdateManager.loadAllSessions(context).isEmpty()) {
+            unregisterScreenReceiverIfNeeded()
+          }
         }
 
         mapOf(
@@ -137,8 +194,11 @@ class IntipAndroidLiveUpdateModule : Module() {
     }
 
     Function("stopLiveUpdate") { id: Int ->
-      unregisterScreenReceiverIfNeeded()
-      LiveUpdateManager.stopLiveUpdate(context, id)
+      val stopped = LiveUpdateManager.stopLiveUpdate(context, id)
+      if (LiveUpdateManager.loadAllSessions(context).isEmpty()) {
+        unregisterScreenReceiverIfNeeded()
+      }
+      stopped
     }
 
     Function("resetDismissed") {

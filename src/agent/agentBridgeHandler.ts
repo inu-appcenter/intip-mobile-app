@@ -441,23 +441,19 @@ export async function handleAgentBridgeMessage(
 
     case 'startLmsDeadlineOngoing': {
       try {
-        const { id, courseName, itemName, type: itemType, dueTime, courseId, cmid } = payload || {};
+        const { courseName, itemName, dueTime } = payload || {};
         if (!itemName || !dueTime) {
           throw new Error('itemName 및 dueTime 파라미터가 필요합니다.');
         }
-        await LmsOngoingService.renderUrgentDeadline({
-          id: id || Date.now(),
-          courseName: courseName || '강의',
-          itemName,
-          type: itemType || 'ASSIGNMENT',
-          dueTime: new Date(dueTime).getTime(),
-          courseId: courseId ? Number(courseId) : undefined,
-          cmid: cmid ? Number(cmid) : undefined,
+        const assignmentName = courseName ? `[${courseName}] ${itemName}` : String(itemName);
+        const job = await LocalWatchManager.registerAssignmentReminder({
+          assignmentName,
+          dueTime: String(dueTime),
         });
         sendWrappedResponse({
           type: 'startLmsDeadlineOngoingResult',
           success: true,
-          data: { itemName },
+          data: { itemName, jobId: job.id },
         });
       } catch (err: any) {
         sendWrappedResponse({

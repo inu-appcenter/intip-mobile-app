@@ -5,36 +5,53 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.util.Log
+import java.util.concurrent.Executors
 
 class LiveUpdateAlarmReceiver : BroadcastReceiver() {
-  override fun onReceive(context: Context, intent: Intent?) {
-    Log.d("IntipLiveUpdate", "LiveUpdateAlarmReceiver onReceive triggered: action=${intent?.action}")
-    val pendingResult = goAsync()
+  companion object {
+    private val executor = Executors.newSingleThreadExecutor()
+  }
 
-    val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+  override fun onReceive(context: Context, intent: Intent?) {
+    val action = intent?.action
+    val id = intent?.getIntExtra("id", -1) ?: -1
+    Log.d(TAG, "LiveUpdateAlarmReceiver onReceive triggered: action=$action, id=$id")
+    val pendingResult = goAsync()
+    val appContext = context.applicationContext
+
+    val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val wakeLock = powerManager?.newWakeLock(
       PowerManager.PARTIAL_WAKE_LOCK,
       "intip:LiveUpdateAlarmWakeLock"
     )?.apply {
-      // 최대 3초 동안만 CPU를 유지하도록 타임아웃 보호
-      acquire(3000L)
+      acquire(10_000L)
     }
 
-    try {
-      if (intent?.action == ACTION_DISMISS) {
-        LiveUpdateManager.onDismissedByUser(context)
-      } else {
-        LiveUpdateManager.onTick(context)
-      }
-    } catch (e: Exception) {
-      Log.e("IntipLiveUpdate", "Error during LiveUpdateAlarmReceiver processing", e)
-    } finally {
+    executor.execute {
       try {
-        if (wakeLock != null && wakeLock.isHeld) {
-          wakeLock.release()
+        when (action) {
+          ACTION_DISMISS -> {
+            LiveUpdateManager.onDismissedByUser(appContext, if (id > 0) id else null)
+          }
+          ACTION_CANCEL_SESSION -> {
+            if (id > 0) {
+              LiveUpdateManager.onCancelAction(appContext, id)
+            }
+          }
+          else -> {
+            LiveUpdateManager.onTick(appContext, targetId = if (id > 0) id else null, allowNetworkPoll = true)
+          }
         }
-      } catch (_: Exception) {}
-      pendingResult.finish()
+      } catch (e: Exception) {
+        Log.e(TAG, "Error during LiveUpdateAlarmReceiver processing", e)
+      } finally {
+        try {
+          if (wakeLock != null && wakeLock.isHeld) {
+            wakeLock.release()
+          }
+        } catch (_: Exception) {}
+        pendingResult.finish()
+      }
     }
   }
 }

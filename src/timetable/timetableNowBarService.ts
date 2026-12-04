@@ -9,6 +9,7 @@ import { TimetableActivityState } from './types';
 import { TimetableStorage } from './timetableStorage';
 import { TimetableLiveActivity, TimetableLiveActivityProps } from '../widgets/TimetableLiveActivity';
 import { IntipAndroidLiveUpdate } from '../../modules/intip-android-live-update';
+import { stopNotifeeForegroundServiceSafely } from '../push/notifeeForegroundGuard';
 
 export const TIMETABLE_CHANNEL_ID = 'live_update_nowbar';
 export const TIMETABLE_ONGOING_NOTIFICATION_ID = 'timetable_ongoing_activity';
@@ -211,6 +212,7 @@ export const TimetableNowBarService = {
           // [수업 전]: 잠금화면 하단 접힌 나우바 캡슐 및 펼친 카드 본문에 실시간 남은 시간(예: "14분 전") 표시
           IntipAndroidLiveUpdate.startOrUpdateLiveUpdate({
             id: TIMETABLE_NOTIFICATION_INT_ID,
+            sessionType: 'TIMETABLE',
             channelId: TIMETABLE_CHANNEL_ID,
             channelName: '실시간 알림 (나우 바)',
             title: `[다음 수업] ${courseTitle}`,
@@ -226,6 +228,7 @@ export const TimetableNowBarService = {
             durationMinutes,
             text: cardBody,
             shortCriticalText: upcomingRemainingText,
+            deepLinkPath: '/timetable',
             showChronometer: false,
             showWhen: false,
             progress: upcomingProgress,
@@ -246,6 +249,7 @@ export const TimetableNowBarService = {
 
         IntipAndroidLiveUpdate.startOrUpdateLiveUpdate({
           id: TIMETABLE_NOTIFICATION_INT_ID,
+          sessionType: 'TIMETABLE',
           channelId: TIMETABLE_CHANNEL_ID,
           channelName: '실시간 알림 (나우 바)',
           title: `[수업 중] ${courseTitle}`,
@@ -261,6 +265,7 @@ export const TimetableNowBarService = {
           durationMinutes,
           text: cardBody,
           shortCriticalText: ongoingRemainingText,
+          deepLinkPath: '/timetable',
           progress: progressPercent,
           // 오직 이 수업만을 나타내는 100% 단일 진행 바 (0% ~ 100% 매끄럽게 차오름)
           segments: [{ length: 100, color: '#043799' }],
@@ -373,9 +378,8 @@ export const TimetableNowBarService = {
 
       if (Platform.OS === 'android') {
         IntipAndroidLiveUpdate.stopLiveUpdate(TIMETABLE_NOTIFICATION_INT_ID);
-        await notifee.stopForegroundService().catch(() => {});
       }
-      await notifee.cancelNotification(TIMETABLE_ONGOING_NOTIFICATION_ID);
+      await stopNotifeeForegroundServiceSafely(TIMETABLE_ONGOING_NOTIFICATION_ID);
     } catch (e) {
       console.warn('[TimetableNowBarService] 알림 취소 실패:', e);
     }

@@ -39,7 +39,7 @@ function isDeepLinkHost(host: string): boolean {
  * and a bare path doesn't parse.
  */
 function widgetPortalPath(url: string): string | null {
-  const match = /^(?:intipmobileapp:\/\/|\/)?widget(?=[/?#]|$)(.*)$/.exec(url);
+  const match = /^(?:intip(?:mobileapp(?:dev)?)?:\/\/|\/)?widget(?=[/?#]|$)(.*)$/i.exec(url);
   if (!match) return null;
   const rest = match[1];
   return rest.startsWith('/') ? rest : `/${rest}`;
@@ -80,10 +80,10 @@ export function resolveDeepLink(url: string): NavIntent | null {
     return intentForPortalPath(url);
   }
 
-  // Custom app schemes (`intipmobileapp://...`, `intip://...`).
-  if (/^intip(mobileapp)?:\/\//i.test(url)) {
+  // Custom app schemes (`intipmobileapp://...`, `intipmobileappdev://...`, `intip://...`).
+  if (/^intip(?:mobileapp(?:dev)?)?:\/\//i.test(url)) {
     try {
-      const stripped = url.replace(/^intip(mobileapp)?:\/\//i, '');
+      const stripped = url.replace(/^intip(?:mobileapp(?:dev)?)?:\/\//i, '');
       const pathWithSlash = stripped.startsWith('/') ? stripped : `/${stripped}`;
       return intentForPortalPath(pathWithSlash);
     } catch {

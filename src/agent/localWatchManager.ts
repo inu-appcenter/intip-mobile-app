@@ -6,9 +6,14 @@ import notifee, {
 import * as SecureStore from 'expo-secure-store';
 import { AppState, Platform } from 'react-native';
 import { executeAgentAction } from './agentActionExecutor';
+import { LibraryAuthService } from './libraryAuthService';
 import { LibraryAgentTools } from './libraryTools';
-import { LibraryOngoingService } from '../library/libraryOngoingService';
+import {
+  getLibraryWatchNotificationIntId,
+  LibraryOngoingService,
+} from '../library/libraryOngoingService';
 import { BackgroundKeepAlive, KeepAliveMode } from '../library/backgroundKeepAlive';
+import { IntipAndroidLiveUpdate } from '../../modules/intip-android-live-update';
 
 const STORAGE_KEY_LOCAL_WATCH = 'intip_local_watch_jobs';
 const LOCAL_WATCH_CHANNEL_ID = 'local_watch_channel';
@@ -71,6 +76,45 @@ async function ensureLocalWatchChannel(): Promise<void> {
     sound: 'default',
     vibration: true,
   });
+}
+
+function isNativeWatchPollingEnabled(): boolean {
+  return Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable();
+}
+
+function isNativeManagedJob(job: Pick<LocalWatchJob, 'type'>): boolean {
+  return (
+    isNativeWatchPollingEnabled() &&
+    (job.type === 'STUDY_ROOM_SNIPER' || job.type === 'SPECIFIC_SEAT_SNIPER')
+  );
+}
+
+async function getLibraryAuthToken(): Promise<string | undefined> {
+  try {
+    const existing = await LibraryAuthService.getToken();
+    if (existing) return existing;
+    const loginRes = await LibraryAuthService.login();
+    if (loginRes.success && loginRes.token) return loginRes.token;
+  } catch {
+    // 인증 토큰 없이도 공개 좌석 API가 동작할 수 있으므로 예외 무시
+  }
+  return undefined;
+}
+
+function syncNativeCompletedEvents(jobs: LocalWatchJob[]): boolean {
+  if (!isNativeWatchPollingEnabled()) return false;
+  const events = IntipAndroidLiveUpdate.consumeCompletedWatchEvents();
+  if (!events || events.length === 0) return false;
+
+  let changed = false;
+  for (const ev of events) {
+    const target = jobs.find((j) => j.id === ev.jobId);
+    if (target && target.status === 'ACTIVE') {
+      target.status = ev.status;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function kstToday(): string {
@@ -220,7 +264,7 @@ export const LocalWatchManager = {
       if (!raw) return [];
       const list: LocalWatchJob[] = JSON.parse(raw);
       const now = Date.now();
-      let changed = false;
+      let changed = syncNativeCompletedEvents(list);
       list.forEach((job) => {
         if (job.status === 'ACTIVE' && job.expiresAt <= now) {
           job.status = 'EXPIRED';
@@ -258,10 +302,22 @@ export const LocalWatchManager = {
     await ensureLocalWatchChannel();
     const jobs = await this.getJobs();
     jobs.forEach((j) => {
-      if (j.status === 'ACTIVE' && j.type === newJob.type && isDuplicate(j)) j.status = 'CANCELLED';
+      if (j.status === 'ACTIVE' && j.type === newJob.type && isDuplicate(j)) {
+        j.status = 'CANCELLED';
+        if (isNativeManagedJob(j)) {
+          void LibraryOngoingService.cancelWatchActivity(j.id);
+        }
+      }
     });
     jobs.unshift(newJob);
     await this.saveJobs(jobs);
+
+    if (isNativeManagedJob(newJob)) {
+      const authToken = await getLibraryAuthToken();
+      const activeCount = jobs.filter((j) => j.status === 'ACTIVE' && POLLING_WATCH_TYPES.has(j.type)).length;
+      await LibraryOngoingService.renderWatchActivity(newJob, 1, activeCount, authToken).catch(() => {});
+      return newJob;
+    }
 
     // 등록 직후(=앱 포그라운드)에 백그라운드 유지를 켠다. iOS 위치 권한 팝업이 여기서 뜰 수 있다.
     const keepAliveMode = await BackgroundKeepAlive.start();
@@ -395,9 +451,15 @@ export const LocalWatchManager = {
     if (alertTime <= now) {
       await notifee.displayNotification({
         id,
-        title: '⏰ 좌석 이용 시간 만료 임박',
+        title: '좌석 이용 시간 만료 임박',
         body: `이용 중인 [${params.seatName}] 이용 시간이 얼마 남지 않았습니다. 지금 연장하거나 반납해 주세요.`,
-        android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
+        data: {
+          path: '/services/library?tab=my',
+        },
+        android: {
+          channelId: LOCAL_WATCH_CHANNEL_ID,
+          pressAction: { id: 'default' },
+        },
       });
       await this.updateJob(id, { status: 'NOTIFIED' });
     } else {
@@ -405,9 +467,15 @@ export const LocalWatchManager = {
       await notifee.createTriggerNotification(
         {
           id,
-          title: '⏰ 좌석 이용 시간 만료 20분 전',
+          title: '좌석 이용 시간 만료 20분 전',
           body: `이용 중인 [${params.seatName}] 좌석이 20분 후 만료됩니다. 퇴실 전 연장 신청을 잊지 마세요!`,
-          android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
+          data: {
+            path: '/services/library?tab=my',
+          },
+          android: {
+            channelId: LOCAL_WATCH_CHANNEL_ID,
+            pressAction: { id: 'default' },
+          },
         },
         trigger
       );
@@ -428,10 +496,25 @@ export const LocalWatchManager = {
     };
     const jobs = await this.getJobs(); jobs.unshift(job); await this.saveJobs(jobs);
     if (alertTime <= Date.now()) {
-      await notifee.displayNotification({ id, title: '⏰ LMS 과제 마감 임박', body: `[${params.assignmentName}] 마감 시간을 확인하세요.`, android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } } });
+      await notifee.displayNotification({
+        id,
+        title: 'LMS 과제 마감 임박',
+        body: `[${params.assignmentName}] 마감 시간을 확인하세요.`,
+        data: { path: '/services/lms' },
+        android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
+      });
       await this.updateJob(id, { status: 'NOTIFIED' });
     } else {
-      await notifee.createTriggerNotification({ id, title: '⏰ LMS 과제 마감 1시간 전', body: `[${params.assignmentName}] 마감이 1시간 남았습니다.`, android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } } }, { type: TriggerType.TIMESTAMP, timestamp: alertTime });
+      await notifee.createTriggerNotification(
+        {
+          id,
+          title: 'LMS 과제 마감 1시간 전',
+          body: `[${params.assignmentName}] 마감이 1시간 남았습니다.`,
+          data: { path: '/services/lms' },
+          android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
+        },
+        { type: TriggerType.TIMESTAMP, timestamp: alertTime },
+      );
     }
     return job;
   },
@@ -442,6 +525,7 @@ export const LocalWatchManager = {
   async cancelJob(id: string): Promise<boolean> {
     try {
       await notifee.cancelNotification(id);
+      await LibraryOngoingService.cancelWatchActivity(id);
     } catch {}
     const jobs = await this.getJobs();
     const target = jobs.find((j) => j.id === id);
@@ -454,6 +538,7 @@ export const LocalWatchManager = {
 
   /** 작업 완료(알림 성공) 상태 전이 */
   async markJobNotified(id: string): Promise<void> {
+    await LibraryOngoingService.cancelWatchActivity(id);
     await this.updateJob(id, { status: 'NOTIFIED' });
     await this.syncRuntime();
   },
@@ -461,6 +546,11 @@ export const LocalWatchManager = {
   async getActivePollingJobs(): Promise<ActiveJob[]> {
     const jobs = await this.getJobs();
     return jobs.filter((j): j is ActiveJob => j.status === 'ACTIVE' && POLLING_WATCH_TYPES.has(j.type));
+  },
+
+  async getActiveJsPollingJobs(): Promise<ActiveJob[]> {
+    const active = await this.getActivePollingJobs();
+    return active.filter((j) => !isNativeManagedJob(j));
   },
 
   subscribeAppState() {
@@ -493,11 +583,13 @@ export const LocalWatchManager = {
    * (이전엔 한 작업이 끝나면 다른 작업의 상주 알림/포그라운드 서비스까지 꺼버렸다.)
    */
   async syncRuntime(): Promise<void> {
-    const active = await this.getActivePollingJobs();
+    const active = await this.getActiveJsPollingJobs();
     if (active.length === 0) {
       this.stopScheduler();
       await BackgroundKeepAlive.stop();
-      await LibraryOngoingService.cancelWatchActivity();
+      if (!isNativeWatchPollingEnabled()) {
+        await LibraryOngoingService.cancelWatchActivity();
+      }
       return;
     }
     this.ensureScheduler();
@@ -520,6 +612,7 @@ export const LocalWatchManager = {
           (j) =>
             j.status === 'ACTIVE' &&
             POLLING_WATCH_TYPES.has(j.type) &&
+            !isNativeManagedJob(j) &&
             (opts.force || !j.lastCheckedAt || now - j.lastCheckedAt >= POLL_INTERVAL_MS - 2000)
         );
         if (due.length === 0) {
@@ -571,7 +664,7 @@ export const LocalWatchManager = {
               authErrorCounts.delete(job.id);
               await notifee.displayNotification({
                 id: job.id,
-                title: '⚠️ 빈자리 찾기를 멈췄어요',
+                title: '빈자리 찾기를 멈췄어요',
                 body: `도서관 로그인이 풀려 [${job.targetName}] 자리를 더 찾을 수 없어요. 앱에서 도서관 계정을 다시 연결해 주세요.`,
                 data: { path: '/services/library' },
                 android: { channelId: LOCAL_WATCH_CHANNEL_ID, pressAction: { id: 'default' } },
@@ -597,7 +690,22 @@ export const LocalWatchManager = {
    */
   async restoreActiveJobs() {
     this.subscribeAppState();
-    const active = await this.getActivePollingJobs();
+    const allActive = await this.getActivePollingJobs();
+    if (isNativeWatchPollingEnabled()) {
+      const nativeJobs = allActive.filter((j) => isNativeManagedJob(j));
+      if (nativeJobs.length > 0) {
+        const activeNativeIds = new Set(IntipAndroidLiveUpdate.getActiveSessionIds());
+        const authToken = await getLibraryAuthToken();
+        for (const job of nativeJobs) {
+          const intId = getLibraryWatchNotificationIntId(job.id);
+          if (!activeNativeIds.has(intId)) {
+            await LibraryOngoingService.renderWatchActivity(job, 1, allActive.length, authToken).catch(() => {});
+          }
+        }
+      }
+    }
+
+    const active = await this.getActiveJsPollingJobs();
     if (active.length === 0) {
       await this.syncRuntime();
       return;

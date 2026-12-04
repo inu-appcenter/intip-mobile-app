@@ -17,6 +17,7 @@ jest.mock('@notifee/react-native', () => ({
     deleteChannel: jest.fn(async () => {}),
     displayNotification: jest.fn(async () => {}),
     cancelNotification: jest.fn(async () => {}),
+    getDisplayedNotifications: jest.fn(async () => []),
     stopForegroundService: jest.fn(async () => {}),
   },
   AndroidCategory: { EVENT: 'event', PROGRESS: 'progress' },
@@ -33,9 +34,10 @@ const mockLiveUpdate = IntipAndroidLiveUpdate as unknown as {
 };
 
 const mockNotifee = notifee as unknown as {
-  displayNotification: jest.Mock;
-  cancelNotification: jest.Mock;
-  stopForegroundService: jest.Mock;
+  displayNotification: jest.Mock<any>;
+  cancelNotification: jest.Mock<any>;
+  getDisplayedNotifications: jest.Mock<any>;
+  stopForegroundService: jest.Mock<any>;
 };
 
 describe('TimetableNowBarService (Android Live Update & Samsung Now Bar)', () => {
@@ -111,11 +113,23 @@ describe('TimetableNowBarService (Android Live Update & Samsung Now Bar)', () =>
     });
 
     it('cancels both native live update and notifee services on cancel()', async () => {
+      mockNotifee.getDisplayedNotifications.mockResolvedValueOnce([]);
       await TimetableNowBarService.cancel();
 
       expect(mockLiveUpdate.stopLiveUpdate).toHaveBeenCalledWith(TIMETABLE_NOTIFICATION_INT_ID);
       expect(mockNotifee.stopForegroundService).toHaveBeenCalledTimes(1);
       expect(mockNotifee.cancelNotification).toHaveBeenCalledWith(TIMETABLE_ONGOING_NOTIFICATION_ID);
+    });
+
+    it('does NOT stop shared notifee foreground service when library ongoing notification is active', async () => {
+      mockNotifee.getDisplayedNotifications.mockResolvedValueOnce([
+        { id: 'library_watch_ongoing' },
+      ]);
+      await TimetableNowBarService.cancel();
+
+      expect(mockLiveUpdate.stopLiveUpdate).toHaveBeenCalledWith(TIMETABLE_NOTIFICATION_INT_ID);
+      expect(mockNotifee.cancelNotification).toHaveBeenCalledWith(TIMETABLE_ONGOING_NOTIFICATION_ID);
+      expect(mockNotifee.stopForegroundService).not.toHaveBeenCalled();
     });
   });
 
