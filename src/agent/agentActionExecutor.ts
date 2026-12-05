@@ -8,7 +8,7 @@ import { LmsAuthService } from './lmsAuthService';
 import { PortalSecureStore } from './secureStore';
 import { AcademicScraperManager } from './AcademicScraperWebView';
 import { FRESHMAN_AUTH_ACTION_ID } from './freshmanAuth';
-import { saveDownload } from '../native/downloads';
+import { saveBase64DownloadOrThrow, saveDownloadOrThrow } from '../native/downloads';
 
 export type { ClientActionInstruction, ClientActionResult };
 
@@ -26,7 +26,17 @@ export const executeAgentAction = createAgentActionExecutor({
   blockedActionIds: new Set([FRESHMAN_AUTH_ACTION_ID]),
   downloader: {
     download: async (url, suggestedFileName) => {
-      await saveDownload(url, suggestedFileName);
+      const parsedHost = new URL(url).hostname.toLowerCase();
+      if (parsedHost === 'erp.inu.ac.kr' || parsedHost === 'portal.inu.ac.kr') {
+        const creds = await PortalSecureStore.getCredentials();
+        if (!creds) {
+          throw new Error('포털 로그인이 필요합니다.');
+        }
+        const { base64 } = await AcademicScraperManager.downloadAuthenticatedFile(creds, url);
+        await saveBase64DownloadOrThrow(base64, suggestedFileName);
+        return;
+      }
+      await saveDownloadOrThrow(url, suggestedFileName);
     },
   },
   allowSessionOnlyPortalAuth: false,
