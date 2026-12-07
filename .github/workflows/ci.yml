@@ -47,10 +47,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-
-permissions:
-  contents: read
-  packages: read
     inputs:
       # GitHub UI 드롭다운에 이 문자열이 그대로 노출되니 짧게 유지한다. 각
       # 잡의 if는 이 문자열 앞부분(startsWith/contains)으로 실행 여부를
@@ -71,6 +67,10 @@ permissions:
         required: false
         type: boolean
         default: false
+
+permissions:
+  contents: read
+  packages: read
 
 # 수동 실행(workflow_dispatch)은 run_id를 섞어 항상 자기 혼자만의 그룹이 된다.
 # 안 그러면 main에 push된 자동 파이프라인(검증→OTA)이 도는 중에 수동으로
@@ -336,6 +336,7 @@ jobs:
     # 아래 "Bump android.versionCode"가 bump 커밋을 push한다.
     permissions:
       contents: write
+      packages: read
     outputs:
       version_code: ${{ steps.bump.outputs.version_code }}
     steps:
@@ -351,6 +352,7 @@ jobs:
           # npm 10 과 11 은 optional peer 를 lockfile 에 다르게 기록해서,
           # 버전이 어긋나면 `npm ci` 가 EUSAGE 로 떨어진다.
           node-version: 24.22.1
+          registry-url: "https://npm.pkg.github.com"
           # GitHub-hosted 러너는 매번 새 머신이라 ~/.npm 을 캐시한다. 캐시는
           # lockfile 해시가 키라 저장(업로드)은 lockfile이 바뀐 첫 실행에서만 한다.
           cache: npm
@@ -391,6 +393,8 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # withAndroidReleaseSigning (plugins/withAndroidReleaseSigning.js) wires
       # this file + the env vars below into android/app/build.gradle during
@@ -491,6 +495,7 @@ jobs:
           # npm 10 과 11 은 optional peer 를 lockfile 에 다르게 기록해서,
           # 버전이 어긋나면 `npm ci` 가 EUSAGE 로 떨어진다.
           node-version: 24.22.1
+          registry-url: "https://npm.pkg.github.com"
           # `cache: npm` 은 일부러 쓰지 않는다. self-hosted 러너는 같은 머신을
           # 계속 쓰므로 ~/.npm 이 잡 사이에 이미 남아 있고, 캐시를 켜면 매 잡
           # post 단계에서 1.8GB 를 GitHub 캐시 서비스로 올리느라 빌드보다
@@ -505,6 +510,8 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # app.json's ios.googleServicesFile points at this — gitignored, like
       # android's counterpart.

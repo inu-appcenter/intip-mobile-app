@@ -42,10 +42,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
+          registry-url: "https://npm.pkg.github.com"
           cache: npm
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Lint
         run: npm run lint
@@ -76,6 +79,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
+          registry-url: "https://npm.pkg.github.com"
           cache: npm
 
       - name: Setup Java
@@ -89,6 +93,8 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # withAndroidReleaseSigning은 패키지명과 무관하게 동작하므로, 운영
       # 릴리스 키스토어를 그대로 재사용한다 — package가 다르니 Play
@@ -181,12 +187,15 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24.22.1
+          registry-url: "https://npm.pkg.github.com"
 
       - name: Xcode 버전 확인
         run: xcodebuild -version
 
       - name: Install dependencies
         run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Decode GoogleService-Info-Dev.plist
         run: echo "${{ secrets.GOOGLE_SERVICE_INFO_DEV_PLIST_BASE64 }}" | base64 --decode -o GoogleService-Info-Dev.plist
