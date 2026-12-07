@@ -7,6 +7,7 @@ import { LibraryAuthService } from './libraryAuthService';
 import { LmsAuthService } from './lmsAuthService';
 import { PortalSecureStore } from './secureStore';
 import { AcademicScraperManager } from './AcademicScraperWebView';
+import { agentBrowserDriver } from './AgentBrowserWebView';
 import { FRESHMAN_AUTH_ACTION_ID } from './freshmanAuth';
 import { saveBase64DownloadOrThrow, saveDownloadOrThrow } from '../native/downloads';
 
@@ -42,4 +43,5 @@ export const executeAgentAction = createAgentActionExecutor({
   allowSessionOnlyPortalAuth: false,
   userAgent:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 INTIP-Mobile',
+  agentBrowser: agentBrowserDriver,
 });
