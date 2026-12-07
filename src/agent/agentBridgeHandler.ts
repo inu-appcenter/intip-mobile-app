@@ -89,11 +89,15 @@ export async function handleAgentBridgeMessage(
     }
     case 'checkPortalAccount': {
       try {
-        const has = await PortalSecureStore.hasCredentials();
+        const creds = await PortalSecureStore.getCredentials();
         sendWrappedResponse({
           type: 'checkPortalAccountResult',
           success: true,
-          data: { linked: has, capabilities: [...AGENT_BROWSER_CAPABILITIES] },
+          data: {
+            linked: creds !== null,
+            studentId: creds?.studentId || '',
+            capabilities: [...AGENT_BROWSER_CAPABILITIES],
+          },
         });
       } catch (err: any) {
         sendWrappedResponse({

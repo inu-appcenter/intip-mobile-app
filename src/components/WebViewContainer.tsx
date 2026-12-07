@@ -194,6 +194,12 @@ function looksLikeDownload(url: string): boolean {
   return DOWNLOAD_EXTENSIONS.some((ext) => path.endsWith(ext));
 }
 
+function serializeForInjectedJs(obj: unknown): string {
+  return JSON.stringify(obj)
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 type Props = {
   /** Absolute URL this container loads. */
   url: string;
@@ -286,7 +292,7 @@ export default function WebViewContainer({ url, mode }: Props) {
       handleAgentBridgeMessage(raw, (response) => {
         const script = `
           window.dispatchEvent(new CustomEvent('intipAgentResult', {
-            detail: ${JSON.stringify(response)}
+            detail: ${serializeForInjectedJs(response)}
           }));
           true;
         `;
@@ -298,7 +304,7 @@ export default function WebViewContainer({ url, mode }: Props) {
         handleTimetableBridgeMessage(raw, (response) => {
           const script = `
             window.dispatchEvent(new CustomEvent('intipTimetableResult', {
-              detail: ${JSON.stringify(response)}
+              detail: ${serializeForInjectedJs(response)}
             }));
             true;
           `;
