@@ -498,13 +498,21 @@ export const AcademicScraperWebView: React.FC = () => {
                 ['_clck', '_clsk'].forEach(function(key) { if (metadata[key]) base += key + '=' + metadata[key] + RS; });
 
                 var actionId = ${JSON.stringify(optionsRef.current?.actionId || 'PORTAL_GET_ACADEMIC_RECORD')};
+                var upperActionId = String(actionId || '').toUpperCase();
                 var target = ${JSON.stringify(optionsRef.current?.target || {})};
+                var targetUrl = String((target && target.url) || '');
 
                 if (
-                  actionId === 'PORTAL_GET_STUDENT_TIMETABLE' ||
-                  actionId === 'PORTAL_GET_GRADE_REPORT' ||
-                  actionId === 'PORTAL_GET_FULL_ACADEMIC_RECORD' ||
-                  (target && target.url && (target.url.indexOf('findStdSukangAplyList') >= 0 || target.url.indexOf('findTlsnAplyDetaCtntList') >= 0))
+                  upperActionId.indexOf('PORTAL_GET_STUDENT_TIMETABLE') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_GRADE_REPORT') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_FULL_ACADEMIC_RECORD') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_CREDIT') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_GRADUATION') >= 0 ||
+                  targetUrl.indexOf('findStdSukangAplyList') >= 0 ||
+                  targetUrl.indexOf('findTlsnAplyDetaCtntList') >= 0 ||
+                  targetUrl.indexOf('findCptnGbnClsfMrksOne') >= 0 ||
+                  targetUrl.indexOf('findSustGrdtCtntList') >= 0 ||
+                  targetUrl.indexOf('findTmClsfMrksList') >= 0
                 ) {
                   // M002043 (개인학적조회) 메뉴 권한 확인
                   var menuId = 'M002043';
@@ -684,6 +692,52 @@ export const AcademicScraperWebView: React.FC = () => {
 
                   var text = await res.text();
                   if (!res.ok) throw new Error('ERP 학적 조회 HTTP 오류');
+                  // Strip oversized base64 photo fields (phtFile1/phtFile2) so Android Binder injectJavaScript does not fail on huge payloads
+                  try {
+                    if (text && (text.indexOf('phtFile') >= 0 || text.length > 50000)) {
+                      var ssvRecords = text.split(RS);
+                      var ssvCols = null;
+                      var ssvHasRowType = false;
+                      var ssvInDataset = false;
+                      text = ssvRecords.map(function(rec) {
+                        if (!rec) return rec;
+                        if (rec.indexOf('Dataset:') === 0) {
+                          ssvInDataset = true;
+                          ssvCols = null;
+                          ssvHasRowType = false;
+                          return rec;
+                        }
+                        if (!ssvInDataset || rec.indexOf('ErrorCode') === 0 || rec.indexOf('ErrorMsg') === 0 || rec.indexOf('_Const_') === 0 || rec.indexOf('ConstColumnInfo') === 0) {
+                          return rec;
+                        }
+                        var tokens = rec.split(US);
+                        if (ssvCols === null) {
+                          var parsedCols = tokens.filter(Boolean).map(function(p) { return p.split(':')[0]; });
+                          if (parsedCols.length > 0) {
+                            ssvHasRowType = parsedCols[0] === '_RowType_';
+                            ssvCols = ssvHasRowType ? parsedCols.slice(1) : parsedCols;
+                          }
+                          return rec;
+                        }
+                        var startIdx = (ssvHasRowType || tokens.length === ssvCols.length + 1) ? 1 : 0;
+                        var modified = false;
+                        var nextTokens = tokens.map(function(val, idx) {
+                          var colIdx = idx - startIdx;
+                          var colName = (colIdx >= 0 && colIdx < ssvCols.length) ? ssvCols[colIdx] : '';
+                          if ((colName === 'phtFile1' || colName === 'phtFile2' || colName === 'photo' || colName === 'phtImg') && val.length > 0) {
+                            modified = true;
+                            return '';
+                          }
+                          if (val.length > 1500 && /^[A-Za-z0-9+/=]+$/.test(val)) {
+                            modified = true;
+                            return '';
+                          }
+                          return val;
+                        });
+                        return modified ? nextTokens.join(US) : rec;
+                      }).join(RS);
+                    }
+                  } catch (_) {}
                   var base = 'SSV:utf-8' + RS + 'WMONID=' + wmonid + RS + '_ba_exist=' + (metadata._ba_exist || 'true') + RS + 'login_domain=' + (metadata.login_domain || 'inu.ac.kr') + RS + 'requestTimeStr=' + Date.now() + RS;
                   ['_clck', '_clsk'].forEach(function(key) { if (metadata[key]) base += key + '=' + metadata[key] + RS; });
                   async function codeRequest(path, body) {

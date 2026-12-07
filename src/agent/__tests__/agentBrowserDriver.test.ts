@@ -205,7 +205,9 @@ describe('AgentBrowserWebView & capability 보고', () => {
   });
 
   it('브릿지 checkPortalAccount 및 getAgentCapabilities가 browser_action capability를 보고한다', async () => {
-    const spy = jest.spyOn(PortalSecureStore, 'hasCredentials').mockResolvedValue(true);
+    const spy = jest
+      .spyOn(PortalSecureStore, 'getCredentials')
+      .mockResolvedValue({ studentId: '202300001', password: 'secret' });
     const responses: any[] = [];
 
     await handleAgentBridgeMessage(JSON.stringify({ type: 'checkPortalAccount', requestId: 'r1' }), (res) =>
@@ -219,7 +221,11 @@ describe('AgentBrowserWebView & capability 보고', () => {
       type: 'checkPortalAccountResult',
       requestId: 'r1',
       success: true,
-      data: { linked: true, capabilities: [...AGENT_BROWSER_CAPABILITIES] },
+      data: {
+        linked: true,
+        studentId: '202300001',
+        capabilities: [...AGENT_BROWSER_CAPABILITIES],
+      },
     });
     expect(responses[1]).toMatchObject({
       type: 'getAgentCapabilitiesResult',
