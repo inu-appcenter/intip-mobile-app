@@ -1,5 +1,6 @@
 import { Linking } from 'react-native';
 import { router } from 'expo-router';
+import { AGENT_BROWSER_CAPABILITIES } from '@inu-appcenter/inu-action-core';
 import { PortalSecureStore } from './secureStore';
 import { fetchAcademicInfoLocally } from './academicWorker';
 import { LibraryAuthService } from './libraryAuthService';
@@ -92,7 +93,7 @@ export async function handleAgentBridgeMessage(
         sendWrappedResponse({
           type: 'checkPortalAccountResult',
           success: true,
-          data: { linked: has },
+          data: { linked: has, capabilities: [...AGENT_BROWSER_CAPABILITIES] },
         });
       } catch (err: any) {
         sendWrappedResponse({
@@ -101,6 +102,15 @@ export async function handleAgentBridgeMessage(
           errorMessage: err?.message,
         });
       }
+      return true;
+    }
+
+    case 'getAgentCapabilities': {
+      sendWrappedResponse({
+        type: 'getAgentCapabilitiesResult',
+        success: true,
+        data: { capabilities: [...AGENT_BROWSER_CAPABILITIES] },
+      });
       return true;
     }
 

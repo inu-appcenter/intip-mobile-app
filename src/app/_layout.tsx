@@ -9,6 +9,7 @@ import { KeyboardProvider } from "react-native-keyboard-controller";
 
 import WebViewControllerPanel from "../components/WebViewControllerPanel";
 import { AcademicScraperWebView } from "../agent/AcademicScraperWebView";
+import { AgentBrowserWebView } from "../agent/AgentBrowserWebView";
 import { LocalWatchManager } from "../agent/localWatchManager";
 import { TimetableScheduler } from "../timetable/timetableScheduler";
 import {
@@ -138,6 +139,8 @@ export default function RootLayout() {
             <WebViewControllerPanel />
             {/* Hidden WebView for background portal SSO & academic scraping */}
             <AcademicScraperWebView />
+            {/* Hidden WebView for background agent browser actions */}
+            <AgentBrowserWebView />
           </WebViewProvider>
         </ShareIntentProvider>
       </KeyboardProvider>

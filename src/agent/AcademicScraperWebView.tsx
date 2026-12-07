@@ -60,6 +60,7 @@ export interface ErpActionOptions {
   actionId?: string;
   target?: {
     url?: string;
+    downloadUrl?: string;
     method?: string;
     headers?: Record<string, string>;
     params?: Record<string, string | number | boolean>;
@@ -125,6 +126,19 @@ function isSameInFlightRequest(options: ErpActionOptions): boolean {
 export const AcademicScraperManager = {
   executeScrape(creds: PortalCredentials): Promise<string> {
     return this.executeErpAction({ creds, actionId: 'PORTAL_GET_ACADEMIC_RECORD' });
+  },
+
+  async downloadAuthenticatedFile(creds: PortalCredentials, url: string): Promise<{ base64: string }> {
+    const raw = await this.executeErpAction({
+      creds,
+      actionId: 'PORTAL_BINARY_DOWNLOAD',
+      target: { url, downloadUrl: url },
+    });
+    const parsed = JSON.parse(raw);
+    if (!parsed?.base64) {
+      throw new Error('인증된 파일 데이터를 받아오지 못했습니다.');
+    }
+    return { base64: String(parsed.base64) };
   },
 
   executeErpAction(options: ErpActionOptions): Promise<string> {
@@ -509,6 +523,35 @@ export const AcademicScraperWebView: React.FC = () => {
                   var currentMonth = now.getMonth() + 1;
                   var defaultTm = (currentMonth >= 2 && currentMonth <= 6) ? '10' : (currentMonth >= 8 && currentMonth <= 12) ? '20' : (currentMonth === 7) ? '30' : '40';
                   var currentTmGbn = String((target && target.data && target.data.tmGbn) || (target && target.params && target.params.tmGbn) || (target && target.tmGbn) || defaultTm);
+
+                  // 0. 인증 세션 기반 파일 다운로드 (강의계획서 PDF 등)
+                  if (target && target.downloadUrl) {
+                    var dlRes = await fetch(target.downloadUrl, {
+                      method: 'GET',
+                      credentials: 'include'
+                    });
+                    if (!dlRes.ok) {
+                      throw new Error('파일 다운로드 실패 (HTTP ' + dlRes.status + ')');
+                    }
+                    var dlBlob = await dlRes.blob();
+                    var dataUrl = await new Promise(function(resolveBlob, rejectBlob) {
+                      var reader = new FileReader();
+                      reader.onloadend = function() { resolveBlob(String(reader.result || '')); };
+                      reader.onerror = function() { rejectBlob(new Error('파일 인코딩에 실패했습니다.')); };
+                      reader.readAsDataURL(dlBlob);
+                    });
+                    var commaPos = dataUrl.indexOf(',');
+                    var base64Payload = commaPos >= 0 ? dataUrl.slice(commaPos + 1) : dataUrl;
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'ACADEMIC_RESULT',
+                      data: JSON.stringify({
+                        actionId: actionId,
+                        status: dlRes.status,
+                        base64: base64Payload
+                      })
+                    }));
+                    return;
+                  }
 
                   // 1. 범용 다중 요청(batchRequests)이 웹에서 전달된 경우: 앱은 순수 브라우저 익스큐터 역할만 수행
                   if (target && Array.isArray(target.batchRequests) && target.batchRequests.length > 0) {
