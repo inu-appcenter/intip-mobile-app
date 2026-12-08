@@ -30,6 +30,21 @@ import { refreshAllWidgets, watchAppLifecycleForWidgets } from "../widgets/refre
 void SplashScreen.preventAutoHideAsync();
 SplashScreen.setOptions({ duration: 250, fade: true });
 
+function isFloatingExpandRoute(params?: { path?: string; url?: string }): boolean {
+  const candidates = [params?.path, params?.url];
+  return candidates.some((candidate) => {
+    if (typeof candidate !== "string" || !candidate.includes("from=floating")) {
+      return false;
+    }
+    try {
+      const parsed = new URL(candidate, "https://placeholder.local");
+      return parsed.searchParams.get("from") === "floating";
+    } catch {
+      return /(?:^|[?&])from=floating(?:&|$)/.test(candidate);
+    }
+  });
+}
+
 export default function RootLayout() {
   const scheme = useColorScheme();
   // Native-stack's own screen background — without this, a pop transition can
@@ -129,10 +144,14 @@ export default function RootLayout() {
               <Stack.Screen name="index" options={{ gestureEnabled: false }} />
               <Stack.Screen
                 name="webview"
-                options={{
-                  animation: "default",
+                options={({ route }) => ({
+                  animation: isFloatingExpandRoute(
+                    route.params as { path?: string; url?: string } | undefined,
+                  )
+                    ? "fade_from_bottom"
+                    : "default",
                   gestureEnabled: true,
-                }}
+                })}
               />
             </Stack>
             {/* Debug-only GUI controller, rendered above the whole stack. */}
