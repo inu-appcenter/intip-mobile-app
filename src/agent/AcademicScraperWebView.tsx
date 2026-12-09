@@ -3,6 +3,15 @@ import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { PortalCredentials } from './secureStore';
+import {
+  FRESHMAN_AUTH_ACTION_ID,
+  FRESHMAN_AUTH_URL,
+  buildFreshmanAuthScript,
+  freshmanAuthRequestSchema,
+  isFreshmanAuthUrl,
+  isPortalLoginUrl,
+  parseFreshmanAuthMessage,
+} from './freshmanAuth';
 
 const PORTAL_LOGIN_URL = 'https://portal.inu.ac.kr:444/enview/user/login.face';
 const ERP_SSO_URL = 'http://erp.inu.ac.kr:8881/com/SsoCtr/initPageWork.do?loginGbn=sso';
@@ -51,6 +60,7 @@ export interface ErpActionOptions {
   actionId?: string;
   target?: {
     url?: string;
+    downloadUrl?: string;
     method?: string;
     headers?: Record<string, string>;
     params?: Record<string, string | number | boolean>;
@@ -70,14 +80,18 @@ let activeCreds: PortalCredentials | null = null;
 let activeOptions: ErpActionOptions | null = null;
 let activeTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 let triggerComponentScrape: ((options: ErpActionOptions) => void) | null = null;
-let resolveScraperMount: (() => void) | null = null;
+let cancelComponentScrape: (() => void) | null = null;
+// 마운트 전에 들어온 요청이 여러 개일 수 있으므로 대기자를 모두 보관한다.
+// (단일 슬롯이면 나중 요청이 앞 요청의 resolver를 덮어써, 앞 요청이 15초 뒤
+// 준비 시간 초과로 reject 되면서 진행 중인 나중 요청까지 정리해 버렸다.)
+const scraperMountWaiters = new Set<() => void>();
 
 function waitForScraperMount(timeoutMs = 15000): Promise<void> {
   if (triggerComponentScrape) return Promise.resolve();
 
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => {
-      if (resolveScraperMount === onMounted) resolveScraperMount = null;
+      scraperMountWaiters.delete(onMounted);
       reject(new Error('포털 시스템 조회 준비 시간이 초과되었습니다.'));
     }, timeoutMs);
 
@@ -85,8 +99,28 @@ function waitForScraperMount(timeoutMs = 15000): Promise<void> {
       clearTimeout(timeout);
       resolve();
     };
-    resolveScraperMount = onMounted;
+    scraperMountWaiters.add(onMounted);
   });
+}
+
+function notifyScraperMounted() {
+  const waiters = [...scraperMountWaiters];
+  scraperMountWaiters.clear();
+  waiters.forEach((w) => w());
+}
+
+/**
+ * 진행 중인 요청과 "같은 요청"인지 판별한다. 신입생 인증은 수험번호가 같아도
+ * 성명/생년월일이 다르면 다른 요청이므로 결과를 재사용하면 안 된다.
+ */
+function isSameInFlightRequest(options: ErpActionOptions): boolean {
+  if (!activeScrapePromise || !activeOptions) return false;
+  if (activeCreds?.studentId !== options.creds.studentId) return false;
+  if (activeOptions.actionId !== options.actionId) return false;
+  if (options.actionId === FRESHMAN_AUTH_ACTION_ID) {
+    return JSON.stringify(activeOptions.target?.params ?? null) === JSON.stringify(options.target?.params ?? null);
+  }
+  return true;
 }
 
 export const AcademicScraperManager = {
@@ -94,12 +128,25 @@ export const AcademicScraperManager = {
     return this.executeErpAction({ creds, actionId: 'PORTAL_GET_ACADEMIC_RECORD' });
   },
 
+  async downloadAuthenticatedFile(creds: PortalCredentials, url: string): Promise<{ base64: string }> {
+    const raw = await this.executeErpAction({
+      creds,
+      actionId: 'PORTAL_BINARY_DOWNLOAD',
+      target: { url, downloadUrl: url },
+    });
+    const parsed = JSON.parse(raw);
+    if (!parsed?.base64) {
+      throw new Error('인증된 파일 데이터를 받아오지 못했습니다.');
+    }
+    return { base64: String(parsed.base64) };
+  },
+
   executeErpAction(options: ErpActionOptions): Promise<string> {
     const { creds, actionId } = options;
 
     // 동일한 학번 및 액션에 대해 이미 진행 중인 Promise가 있으면 재사용
-    if (activeScrapePromise && activeCreds?.studentId === creds.studentId && activeOptions?.actionId === actionId) {
-      console.log('[AcademicScraper] Reusing in-flight scrape promise for student:', creds.studentId, 'action:', actionId);
+    if (activeScrapePromise && isSameInFlightRequest(options)) {
+      console.log('[AcademicScraper] Reusing in-flight scrape promise for action:', actionId);
       return activeScrapePromise;
     }
 
@@ -118,25 +165,30 @@ export const AcademicScraperManager = {
     activeScrapePromise = new Promise<string>((resolve, reject) => {
       activeResolvers.push({ resolve, reject });
 
+      // 아래 콜백들은 "이 요청이 아직 활성 요청인가"를 options 객체 동일성으로 판별한다.
+      // 학번만 비교하면 같은 학번의 다른 액션/다른 신입생 입력으로 대체된 이전 요청이
+      // 새 요청을 트리거하거나 reject 해 버린다.
       waitForScraperMount()
         .then(() => {
-          if (activeCreds?.studentId !== creds.studentId) return;
+          if (activeOptions !== options) return;
           triggerComponentScrape?.(options);
 
           if (activeTimeoutTimer) clearTimeout(activeTimeoutTimer);
           activeTimeoutTimer = setTimeout(() => {
-            if (activeCreds?.studentId === creds.studentId && activeResolvers.length > 0) {
+            if (activeOptions === options && activeResolvers.length > 0) {
               const err = new Error('포털 ERP 정보 조회 시간 초과 (35초)');
               activeResolvers.forEach((r) => r.reject(err));
               activeResolvers = [];
               activeScrapePromise = null;
               activeCreds = null;
               activeOptions = null;
+              // 타임아웃 후에도 히든 웹뷰가 자격증명을 쥔 채 로딩/주입을 이어가지 않도록 정리한다.
+              cancelComponentScrape?.();
             }
           }, SCRAPE_TIMEOUT_MS);
         })
         .catch((error: Error) => {
-          if (activeCreds?.studentId === creds.studentId) {
+          if (activeOptions === options) {
             activeResolvers.forEach((r) => r.reject(error));
             activeResolvers = [];
             activeScrapePromise = null;
@@ -156,7 +208,7 @@ export const AcademicScraperWebView: React.FC = () => {
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
   const credsRef = useRef<PortalCredentials | null>(null);
   const optionsRef = useRef<ErpActionOptions | null>(null);
-  const stepRef = useRef<'IDLE' | 'LOGIN' | 'ERP_REDIRECT' | 'ERP_QUERY'>('IDLE');
+  const stepRef = useRef<'IDLE' | 'LOGIN' | 'ERP_REDIRECT' | 'ERP_QUERY' | 'FRESHMAN_LOGIN'>('IDLE');
   // The login page is the only page the login script belongs on, but `onLoadEnd`
   // also fires for the post-login portal main page while the step is still
   // `LOGIN` (the step only advances on the `PORTAL_READY` message). Without
@@ -206,16 +258,30 @@ export const AcademicScraperWebView: React.FC = () => {
     triggerComponentScrape = (options: ErpActionOptions) => {
       credsRef.current = options.creds;
       optionsRef.current = options;
-      stepRef.current = 'LOGIN';
       loginScriptInjectedRef.current = false;
-      console.log('[AcademicScraper] Starting scraper for student:', options.creds.studentId, 'action:', options.actionId || 'DEFAULT');
-      setTargetUrl(PORTAL_LOGIN_URL);
+      if (options.actionId === FRESHMAN_AUTH_ACTION_ID) {
+        // 수험번호/성명/생년월일은 로그에 남기지 않는다.
+        stepRef.current = 'FRESHMAN_LOGIN';
+        console.log('[AcademicScraper] Starting freshman auth scraper');
+        setTargetUrl(FRESHMAN_AUTH_URL);
+      } else {
+        stepRef.current = 'LOGIN';
+        console.log('[AcademicScraper] Starting scraper for student:', options.creds.studentId, 'action:', options.actionId || 'DEFAULT');
+        setTargetUrl(PORTAL_LOGIN_URL);
+      }
     };
-    resolveScraperMount?.();
-    resolveScraperMount = null;
+    cancelComponentScrape = () => {
+      stepRef.current = 'IDLE';
+      credsRef.current = null;
+      optionsRef.current = null;
+      loginScriptInjectedRef.current = false;
+      setTargetUrl(null);
+    };
+    notifyScraperMounted();
 
     return () => {
       triggerComponentScrape = null;
+      cancelComponentScrape = null;
       if (activeTimeoutTimer) {
         clearTimeout(activeTimeoutTimer);
         activeTimeoutTimer = null;
@@ -234,6 +300,10 @@ export const AcademicScraperWebView: React.FC = () => {
     const raw = event.nativeEvent.data;
     try {
       const msg = JSON.parse(raw);
+      if (msg.type === 'FRESHMAN_AUTH_DEBUG') {
+        console.log('[AcademicScraper][FreshmanDebug]', msg.step, JSON.stringify(msg.detail ?? {}));
+        return;
+      }
       console.log('[AcademicScraper] Received message type:', msg?.type);
 
       if (msg.type === 'PORTAL_READY') {
@@ -241,6 +311,20 @@ export const AcademicScraperWebView: React.FC = () => {
         if (typeof msg.studentId === 'string' && msg.studentId) credsRef.current = {...credsRef.current, studentId: msg.studentId};
         stepRef.current = 'ERP_REDIRECT';
         setTargetUrl(ERP_SSO_URL);
+      } else if (msg.type === 'FRESHMAN_AUTH_SUCCESS' || msg.type === 'FRESHMAN_AUTH_FAIL') {
+        // 신입생 인증 단계에서만 유효한 메시지. 다른 단계(포털 로그인/ERP 조회)에서
+        // 올라온 동일 type 메시지는 무시해 진행 중인 다른 스크레이프를 가로채지 못하게 한다.
+        if (stepRef.current !== 'FRESHMAN_LOGIN') return;
+        const expectedExamNo = String(optionsRef.current?.target?.params?.examNo ?? '');
+        const parsed = parseFreshmanAuthMessage(msg, expectedExamNo);
+        if (!parsed) return;
+        if (parsed.ok) {
+          console.log('[AcademicScraper] Freshman auth succeeded');
+          finishScrapeSuccess(JSON.stringify(parsed.data));
+        } else {
+          console.warn('[AcademicScraper] Freshman auth failed');
+          finishScrapeError(new Error(parsed.message));
+        }
       } else if (msg.type === 'ALERT') {
         const text = String(msg.message || '');
         console.warn('[AcademicScraper] Web alert detected:', text);
@@ -281,10 +365,33 @@ export const AcademicScraperWebView: React.FC = () => {
   const handleLoadEnd = useCallback((syntheticEvent?: any) => {
     if (stepRef.current === 'IDLE' || !credsRef.current) return;
 
+    if (stepRef.current === 'FRESHMAN_LOGIN') {
+      const currentUrl = syntheticEvent?.nativeEvent?.url || targetUrl || '';
+      // 신입생 정보는 https ERP 로그인 문서에만 주입한다 (부분 문자열 매칭 금지).
+      if (!isFreshmanAuthUrl(currentUrl)) return;
+      if (loginScriptInjectedRef.current) return;
+
+      const params = optionsRef.current?.target?.params;
+      const parsedRequest = freshmanAuthRequestSchema.safeParse({
+        examNo: params?.examNo,
+        name: params?.name,
+        birthDate: params?.birthDate,
+      });
+      if (!parsedRequest.success) {
+        finishScrapeError(new Error('수험번호, 성명, 생년월일 형식이 올바르지 않습니다.'));
+        return;
+      }
+      loginScriptInjectedRef.current = true;
+
+      console.log('[AcademicScraper] Injecting freshman script');
+      webViewRef.current?.injectJavaScript(buildFreshmanAuthScript(parsedRequest.data));
+      return;
+    }
+
     if (stepRef.current === 'LOGIN') {
       const currentUrl = syntheticEvent?.nativeEvent?.url || targetUrl || '';
       // 포털 로그인 페이지(portal.inu.ac.kr ... login.face)일 때만 계정 입력 스크립트 실행
-      if (!currentUrl.includes('portal.inu.ac.kr') || !currentUrl.includes('login.face')) {
+      if (!isPortalLoginUrl(currentUrl)) {
         return;
       }
 
@@ -328,7 +435,7 @@ export const AcademicScraperWebView: React.FC = () => {
       `;
       webViewRef.current?.injectJavaScript(loginScript);
     }
-  }, [targetUrl]);
+  }, [targetUrl, finishScrapeError]);
 
   const handleNavigationStateChange = useCallback((navState: { url: string; loading: boolean }) => {
     const { url, loading } = navState;
@@ -391,13 +498,21 @@ export const AcademicScraperWebView: React.FC = () => {
                 ['_clck', '_clsk'].forEach(function(key) { if (metadata[key]) base += key + '=' + metadata[key] + RS; });
 
                 var actionId = ${JSON.stringify(optionsRef.current?.actionId || 'PORTAL_GET_ACADEMIC_RECORD')};
+                var upperActionId = String(actionId || '').toUpperCase();
                 var target = ${JSON.stringify(optionsRef.current?.target || {})};
+                var targetUrl = String((target && target.url) || '');
 
                 if (
-                  actionId === 'PORTAL_GET_STUDENT_TIMETABLE' ||
-                  actionId === 'PORTAL_GET_GRADE_REPORT' ||
-                  actionId === 'PORTAL_GET_FULL_ACADEMIC_RECORD' ||
-                  (target && target.url && (target.url.indexOf('findStdSukangAplyList') >= 0 || target.url.indexOf('findTlsnAplyDetaCtntList') >= 0))
+                  upperActionId.indexOf('PORTAL_GET_STUDENT_TIMETABLE') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_GRADE_REPORT') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_FULL_ACADEMIC_RECORD') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_CREDIT') >= 0 ||
+                  upperActionId.indexOf('PORTAL_GET_GRADUATION') >= 0 ||
+                  targetUrl.indexOf('findStdSukangAplyList') >= 0 ||
+                  targetUrl.indexOf('findTlsnAplyDetaCtntList') >= 0 ||
+                  targetUrl.indexOf('findCptnGbnClsfMrksOne') >= 0 ||
+                  targetUrl.indexOf('findSustGrdtCtntList') >= 0 ||
+                  targetUrl.indexOf('findTmClsfMrksList') >= 0
                 ) {
                   // M002043 (개인학적조회) 메뉴 권한 확인
                   var menuId = 'M002043';
@@ -416,6 +531,35 @@ export const AcademicScraperWebView: React.FC = () => {
                   var currentMonth = now.getMonth() + 1;
                   var defaultTm = (currentMonth >= 2 && currentMonth <= 6) ? '10' : (currentMonth >= 8 && currentMonth <= 12) ? '20' : (currentMonth === 7) ? '30' : '40';
                   var currentTmGbn = String((target && target.data && target.data.tmGbn) || (target && target.params && target.params.tmGbn) || (target && target.tmGbn) || defaultTm);
+
+                  // 0. 인증 세션 기반 파일 다운로드 (강의계획서 PDF 등)
+                  if (target && target.downloadUrl) {
+                    var dlRes = await fetch(target.downloadUrl, {
+                      method: 'GET',
+                      credentials: 'include'
+                    });
+                    if (!dlRes.ok) {
+                      throw new Error('파일 다운로드 실패 (HTTP ' + dlRes.status + ')');
+                    }
+                    var dlBlob = await dlRes.blob();
+                    var dataUrl = await new Promise(function(resolveBlob, rejectBlob) {
+                      var reader = new FileReader();
+                      reader.onloadend = function() { resolveBlob(String(reader.result || '')); };
+                      reader.onerror = function() { rejectBlob(new Error('파일 인코딩에 실패했습니다.')); };
+                      reader.readAsDataURL(dlBlob);
+                    });
+                    var commaPos = dataUrl.indexOf(',');
+                    var base64Payload = commaPos >= 0 ? dataUrl.slice(commaPos + 1) : dataUrl;
+                    window.ReactNativeWebView.postMessage(JSON.stringify({
+                      type: 'ACADEMIC_RESULT',
+                      data: JSON.stringify({
+                        actionId: actionId,
+                        status: dlRes.status,
+                        base64: base64Payload
+                      })
+                    }));
+                    return;
+                  }
 
                   // 1. 범용 다중 요청(batchRequests)이 웹에서 전달된 경우: 앱은 순수 브라우저 익스큐터 역할만 수행
                   if (target && Array.isArray(target.batchRequests) && target.batchRequests.length > 0) {
@@ -548,6 +692,52 @@ export const AcademicScraperWebView: React.FC = () => {
 
                   var text = await res.text();
                   if (!res.ok) throw new Error('ERP 학적 조회 HTTP 오류');
+                  // Strip oversized base64 photo fields (phtFile1/phtFile2) so Android Binder injectJavaScript does not fail on huge payloads
+                  try {
+                    if (text && (text.indexOf('phtFile') >= 0 || text.length > 50000)) {
+                      var ssvRecords = text.split(RS);
+                      var ssvCols = null;
+                      var ssvHasRowType = false;
+                      var ssvInDataset = false;
+                      text = ssvRecords.map(function(rec) {
+                        if (!rec) return rec;
+                        if (rec.indexOf('Dataset:') === 0) {
+                          ssvInDataset = true;
+                          ssvCols = null;
+                          ssvHasRowType = false;
+                          return rec;
+                        }
+                        if (!ssvInDataset || rec.indexOf('ErrorCode') === 0 || rec.indexOf('ErrorMsg') === 0 || rec.indexOf('_Const_') === 0 || rec.indexOf('ConstColumnInfo') === 0) {
+                          return rec;
+                        }
+                        var tokens = rec.split(US);
+                        if (ssvCols === null) {
+                          var parsedCols = tokens.filter(Boolean).map(function(p) { return p.split(':')[0]; });
+                          if (parsedCols.length > 0) {
+                            ssvHasRowType = parsedCols[0] === '_RowType_';
+                            ssvCols = ssvHasRowType ? parsedCols.slice(1) : parsedCols;
+                          }
+                          return rec;
+                        }
+                        var startIdx = (ssvHasRowType || tokens.length === ssvCols.length + 1) ? 1 : 0;
+                        var modified = false;
+                        var nextTokens = tokens.map(function(val, idx) {
+                          var colIdx = idx - startIdx;
+                          var colName = (colIdx >= 0 && colIdx < ssvCols.length) ? ssvCols[colIdx] : '';
+                          if ((colName === 'phtFile1' || colName === 'phtFile2' || colName === 'photo' || colName === 'phtImg') && val.length > 0) {
+                            modified = true;
+                            return '';
+                          }
+                          if (val.length > 1500 && /^[A-Za-z0-9+/=]+$/.test(val)) {
+                            modified = true;
+                            return '';
+                          }
+                          return val;
+                        });
+                        return modified ? nextTokens.join(US) : rec;
+                      }).join(RS);
+                    }
+                  } catch (_) {}
                   var base = 'SSV:utf-8' + RS + 'WMONID=' + wmonid + RS + '_ba_exist=' + (metadata._ba_exist || 'true') + RS + 'login_domain=' + (metadata.login_domain || 'inu.ac.kr') + RS + 'requestTimeStr=' + Date.now() + RS;
                   ['_clck', '_clsk'].forEach(function(key) { if (metadata[key]) base += key + '=' + metadata[key] + RS; });
                   async function codeRequest(path, body) {

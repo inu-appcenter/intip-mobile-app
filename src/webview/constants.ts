@@ -36,14 +36,6 @@ export const ROOT_URL =
 export const PORTAL_HOST = new URL(ROOT_URL).host;
 
 /**
- * Hosts a push notification's payload is allowed to point off-portal to (e.g.
- * school/department notice originals we don't control). Anything else is
- * ignored rather than opened — a notification payload is outside our trust
- * boundary, so it must not be able to make the app open an arbitrary URL.
- */
-export const PUSH_EXTERNAL_HOSTS = ["inu.ac.kr"] as const;
-
-/**
  * Hosts whose https links this app claims as deep links (iOS Universal Links /
  * Android App Links). Both hosts serve the same portal — test and production —
  * and a link can be shared from either, so both are claimed.

@@ -1,13 +1,12 @@
 import { Platform } from 'react-native';
 import notifee, {
-  AndroidCategory,
   AndroidImportance,
   AndroidStyle,
   AndroidVisibility,
 } from '@notifee/react-native';
 
-export const LMS_DEADLINE_CHANNEL_ID = 'live_update_nowbar';
-export const LMS_DEADLINE_NOTIFICATION_ID = 'lms_deadline_ongoing';
+export const LMS_DEADLINE_CHANNEL_ID = 'local_watch_channel';
+export const LMS_DEADLINE_NOTIFICATION_ID = 'lms_deadline_reminder';
 
 export interface LmsUrgentItem {
   id: string | number;
@@ -19,33 +18,27 @@ export interface LmsUrgentItem {
   cmid?: number;
 }
 
+/**
+ * LMS 마감 알림은 상주 나우바(Foreground Service) 대신 단발성 리마인더 알림으로 표시한다.
+ */
 export const LmsOngoingService = {
-  /**
-   * 알림 채널 생성
-   */
   async ensureChannel(): Promise<void> {
     if (Platform.OS !== 'android') return;
     try {
-      // 구 채널 정리
       await notifee.deleteChannel('lms_deadline_nowbar').catch(() => {});
-
       await notifee.createChannel({
         id: LMS_DEADLINE_CHANNEL_ID,
-        name: '실시간 알림 (나우 바)',
-        description: '실시간 현황 및 진행 상황 (시간표, 도서관, LMS 등)',
-        importance: AndroidImportance.DEFAULT,
+        name: '스마트 감시 & 리마인더',
+        importance: AndroidImportance.HIGH,
         visibility: AndroidVisibility.PUBLIC,
-        sound: undefined,
-        vibration: false,
+        sound: 'default',
+        vibration: true,
       });
     } catch (e) {
       console.warn('[LmsOngoingService] 채널 생성 실패:', e);
     }
   },
 
-  /**
-   * LMS 마감 임박 Ongoing 알림 렌더링
-   */
   async renderUrgentDeadline(item: LmsUrgentItem): Promise<void> {
     const now = Date.now();
     if (item.dueTime <= now) {
@@ -58,20 +51,16 @@ export const LmsOngoingService = {
     const hours = Math.floor(remainingMinutes / 60);
     const mins = remainingMinutes % 60;
     const timeFormatted = hours > 0 ? `${hours}시간 ${mins}분` : `${mins}분`;
-
-    const icon = item.type === 'ASSIGNMENT' ? '📝' : item.type === 'QUIZ' ? '📊' : '🎬';
     const typeLabel = item.type === 'ASSIGNMENT' ? '과제' : item.type === 'QUIZ' ? '퀴즈' : '동영상 강의';
 
-    const title = `🚨 [${item.courseName}] ${icon} ${item.itemName}`;
-    const subtitle = `LMS ${typeLabel} 마감 임박`;
-    const body = `마감까지 남은 시간: ${timeFormatted} (마감: ${new Date(item.dueTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })})`;
+    const title = `[${item.courseName}] ${item.itemName} 마감 임박`;
+    const body = `${typeLabel} 마감까지 ${timeFormatted} 남았습니다. (${new Date(item.dueTime).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })} 마감)`;
 
     try {
       await this.ensureChannel();
       await notifee.displayNotification({
-        id: LMS_DEADLINE_NOTIFICATION_ID,
+        id: `${LMS_DEADLINE_NOTIFICATION_ID}_${item.id}`,
         title,
-        subtitle,
         body,
         data: {
           type: 'lms_deadline',
@@ -81,58 +70,27 @@ export const LmsOngoingService = {
         },
         android: {
           channelId: LMS_DEADLINE_CHANNEL_ID,
-          asForegroundService: true,
-          category: AndroidCategory.REMINDER,
-          importance: AndroidImportance.DEFAULT,
-          ongoing: true,
-          autoCancel: false,
-          onlyAlertOnce: true,
+          importance: AndroidImportance.HIGH,
+          autoCancel: true,
           visibility: AndroidVisibility.PUBLIC,
           style: {
             type: AndroidStyle.BIGTEXT,
-            text: `${body}\n미제출 시 감점될 수 있습니다. 지금 LMS에서 확인하세요!`,
+            text: body,
           },
-          showChronometer: true,
-          chronometerDirection: 'down',
-          timestamp: item.dueTime,
-          progress: {
-            max: 180, // 기준 3시간
-            current: Math.max(0, Math.min(180, 180 - remainingMinutes)),
-            indeterminate: false,
-          },
-          actions: [
-            {
-              title: 'LMS 바로가기',
-              pressAction: {
-                id: 'lms_view',
-              },
-            },
-            {
-              title: '알림 닫기',
-              pressAction: {
-                id: 'cancel_lms_deadline',
-              },
-            },
-          ],
           pressAction: {
             id: 'default',
           },
         },
       });
     } catch (e) {
-      console.error('[LmsOngoingService] 마감 알림 렌더링 실패:', e);
+      console.error('[LmsOngoingService] 마감 알림 표시 실패:', e);
     }
   },
 
-  /**
-   * LMS Ongoing 알림 취소
-   */
   async cancel(): Promise<void> {
     try {
-      if (Platform.OS === 'android') {
-        await notifee.stopForegroundService().catch(() => {});
-      }
-      await notifee.cancelNotification(LMS_DEADLINE_NOTIFICATION_ID);
+      await notifee.cancelNotification(LMS_DEADLINE_NOTIFICATION_ID).catch(() => {});
+      await notifee.cancelNotification('lms_deadline_ongoing').catch(() => {});
     } catch (e) {
       console.warn('[LmsOngoingService] 알림 취소 실패:', e);
     }
