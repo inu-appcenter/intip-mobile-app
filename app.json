@@ -37,7 +37,7 @@
     "android": {
       "package": "inu.appcenter.intip_android",
       "allowBackup": false,
-      "versionCode": 39,
+      "versionCode": 40,
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/android-icon-foreground.png",
