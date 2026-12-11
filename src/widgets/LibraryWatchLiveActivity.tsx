@@ -7,6 +7,7 @@ import {
   foregroundStyle,
   frame,
   labelsHidden,
+  layoutPriority,
   lineLimit,
   minimumScaleFactor,
   padding,
@@ -45,7 +46,7 @@ export type LibraryWatchLiveActivityProps = {
  * INTIP LA / Dynamic Island). 수치·문구·색은 그 컴포넌트를 그대로 옮긴 것이다.
  *
  * - 헤드라인 2줄(20 Bold): 1줄 대상(상태 색) · 2줄 지금 하는 일. 보조 1줄(14 Medium).
- * - 횃불이가 오른쪽 아래에서 진행바 위에 서 있다. 일러스트는 위젯 확장 asset catalog
+ * - 횃불이는 오른쪽 아래, 진행바는 횃불이 앞에서 끝난다(겹치면 바 끝이 그림에 가린다). 일러스트는 위젯 확장 asset catalog
  *   (plugins/withWidgetAssets.js의 RASTER_WIDGET_ASSETS).
  * - 색은 INTIP 팔레트(Figma 변수) 값. 주석의 토큰 이름이 원본이다.
  * - "N시간 M분 남음"은 렌더 시점 기준으로 계산한다. 앱이 30초마다 조회하며 lastCheckedAt을 바꿔
@@ -105,12 +106,9 @@ const LibraryWatchLiveActivityLayout: LiveActivityComponent<LibraryWatchLiveActi
       ? `${Math.floor(remainMin / 60)}시간${remainMin % 60 ? ` ${remainMin % 60}분` : ''} 남음`
       : `${remainMin}분 남음`;
   const place = props.place || '';
-  const subText =
-    props.kind === 'ROOM'
-      ? [place, '지금 잔여 0석'].filter(Boolean).join(' · ')
-      : props.kind === 'STUDY_ROOM'
-        ? [place, remainText].filter(Boolean).join(' · ')
-        : remainText;
+  // 보조 줄: 앞부분(장소)은 잘려도 되고 뒷부분(잔여·남은 시간)은 남아야 한다 → Text를 나눠 뒷부분에 layoutPriority.
+  const subLead = props.kind === 'SEAT' ? '' : place;
+  const subTail = props.kind === 'ROOM' ? '지금 잔여 0석' : remainText;
   const watchInterval = { lower: new Date(props.startedAt), upper: new Date(props.expiresAt) };
 
   // 위젯 렌더러는 Text 안의 Text(부분 색)를 그리지 못한다 → 줄마다 별도 Text.
@@ -128,9 +126,16 @@ const LibraryWatchLiveActivityLayout: LiveActivityComponent<LibraryWatchLiveActi
   );
 
   const subline = (color: string) => (
-    <Text modifiers={[font({ size: 14, weight: 'medium' }), foregroundStyle(color), lineLimit(1), truncationMode('tail')]}>
-      {subText}
-    </Text>
+    <HStack alignment="firstTextBaseline" spacing={0}>
+      {subLead ? (
+        <Text modifiers={[font({ size: 14, weight: 'medium' }), foregroundStyle(color), lineLimit(1), truncationMode('tail')]}>
+          {subLead}
+        </Text>
+      ) : null}
+      <Text modifiers={[font({ size: 14, weight: 'medium' }), foregroundStyle(color), lineLimit(1), layoutPriority(1)]}>
+        {subLead ? ` · ${subTail}` : subTail}
+      </Text>
+    </HStack>
   );
 
   // 8pt 진행바: 팔레트 색 바탕 + 시스템이 채우는 ProgressView(기본 4pt → 2배)
@@ -145,33 +150,30 @@ const LibraryWatchLiveActivityLayout: LiveActivityComponent<LibraryWatchLiveActi
     </ZStack>
   );
 
-  const character = (bottom: number) => (
-    <Image
-      assetName={art}
-      modifiers={[
-        resizable(),
-        aspectRatio({ contentMode: 'fit' }),
-        frame({ width: artW, height: artH }),
-        padding({ trailing: 8, bottom }),
-      ]}
-    />
+  const character = (w: number, h: number) => (
+    <Image assetName={art} modifiers={[resizable(), aspectRatio({ contentMode: 'fit' }), frame({ width: w, height: h })]} />
   );
+  // 확장형 Dynamic Island는 카메라 띠 아래부터 그려진다. 횃불이(104)가 헤드라인(2줄 ≈50, +진행바 20)보다 훨씬
+  // 커서 섬이 커지고 글이 아래로 밀렸다 → 섬에서는 88 기준으로 줄이고 글과 세로 가운데 정렬.
+  const islandArtH = Math.round((artH * 88) / 104);
+  const islandArtW = Math.round((artW * 88) / 104);
 
   return {
     // 잠금화면: activityBackgroundTint는 iOS 26 잠금화면에서 연한 색을 진한 유리 틴트(형광 초록·진한 파랑)로
     // 바꿔 그리므로 쓰지 않고, 내용을 카드 폭 전체로 펼친 뒤 배경을 직접 칠한다.
-    // 패딩 14 + 위 10. 찾는 중엔 보조 줄 + 진행바(캐릭터 발끝이 진행바 위), 발견·종료엔 헤드라인만.
+    // 패딩 14 + 위 24. 찾는 중엔 보조 줄 + 진행바(횃불이 앞에서 끝나고, 발끝이 진행바 아랫선 높이),
+    // 발견·종료엔 헤드라인만.
     banner: (
       <ZStack alignment="bottomTrailing" modifiers={[background(lockBg)]}>
         <VStack
           alignment="leading"
           spacing={0}
           modifiers={[
-            padding({ top: 24, leading: 14, trailing: 14, bottom: isWatching ? 14 : 26 }),
+            padding({ top: 24, leading: 14, trailing: 14 + artW + 4, bottom: isWatching ? 14 : 26 }),
             frame({ maxWidth: 9999, alignment: 'leading' }),
           ]}
         >
-          <VStack alignment="leading" spacing={2} modifiers={[padding({ trailing: artW + 4 })]}>
+          <VStack alignment="leading" spacing={2}>
             {headline(lockInk, lockAccent, line2Lock)}
             {isWatching ? subline(lockSub) : null}
           </VStack>
@@ -179,7 +181,7 @@ const LibraryWatchLiveActivityLayout: LiveActivityComponent<LibraryWatchLiveActi
             <VStack modifiers={[padding({ top: 12 })]}>{track(lockTrackBase, lockTrackFill)}</VStack>
           ) : null}
         </VStack>
-        {character(isWatching ? 18 : 1)}
+        <VStack modifiers={[padding({ trailing: 8, bottom: isWatching ? 14 : 1 })]}>{character(artW, artH)}</VStack>
       </ZStack>
     ),
 
@@ -208,38 +210,36 @@ const LibraryWatchLiveActivityLayout: LiveActivityComponent<LibraryWatchLiveActi
       </Text>
     ),
 
-    // minimal: 남은 시간 링 + 의자
+    // minimal: 남은 시간 링 + 의자. 31은 minimal 영역(지름 ≈37)에 꽉 차 눌려 보였다 → 26 정사각 가운데.
     minimal: (
-      <ZStack>
+      <ZStack alignment="center" modifiers={[frame({ width: 26, height: 26 })]}>
         {isWatching ? (
           <ProgressView
             timerInterval={watchInterval}
             countsDown={true}
-            modifiers={[progressViewStyle('circular'), tint(islandAccent), foregroundStyle('clear'), frame({ width: 31, height: 31 })]}
+            modifiers={[progressViewStyle('circular'), tint(islandAccent), foregroundStyle('clear'), frame({ width: 26, height: 26 })]}
           />
         ) : (
           <ProgressView
             value={1}
-            modifiers={[progressViewStyle('circular'), tint(islandAccent), labelsHidden(), frame({ width: 31, height: 31 })]}
+            modifiers={[progressViewStyle('circular'), tint(islandAccent), labelsHidden(), frame({ width: 26, height: 26 })]}
           />
         )}
-        <Image systemName="chair.fill" size={12} color={isFound ? neonGreen : islandAccent} />
+        <Image systemName="chair.fill" size={11} color={isFound ? neonGreen : islandAccent} />
       </ZStack>
     ),
 
-    // 확장형: 헤드라인(찾는 중엔 + 진행바), 오른쪽 아래 횃불이
+    // 확장형: 헤드라인(찾는 중엔 + 진행바)과 횃불이를 나란히, 세로 가운데. 위 여백 0(시스템이 카메라 띠만큼 띄운다).
     expandedBottom: (
-      <ZStack alignment="bottomTrailing">
-        <VStack alignment="leading" spacing={0} modifiers={[padding({ all: 6 }), frame({ maxWidth: 9999, alignment: 'leading' })]}>
-          <VStack alignment="leading" spacing={2} modifiers={[padding({ trailing: artW + 4 })]}>
-            {headline(islandInk, islandAccent, line2Island)}
-          </VStack>
+      <HStack alignment="center" spacing={8} modifiers={[padding({ top: 0, leading: 6, trailing: 8, bottom: 4 })]}>
+        <VStack alignment="leading" spacing={0} modifiers={[frame({ maxWidth: 9999, alignment: 'leading' })]}>
+          {headline(islandInk, islandAccent, line2Island)}
           {isWatching ? (
             <VStack modifiers={[padding({ top: 12 })]}>{track(islandTrackBase, islandTrackFill)}</VStack>
           ) : null}
         </VStack>
-        {character(0)}
-      </ZStack>
+        {character(islandArtW, islandArtH)}
+      </HStack>
     ),
   };
 };
