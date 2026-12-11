@@ -8,6 +8,7 @@ import { LmsAuthService } from './lmsAuthService';
 import { executeAgentAction } from './agentActionExecutor';
 import { LocalWatchManager } from './localWatchManager';
 import { LibraryOngoingService } from '../library/libraryOngoingService';
+import { parseLibraryTime } from '../library/seatSession';
 import { LmsOngoingService } from '../lms/lmsOngoingService';
 import { AcademicScraperManager } from './AcademicScraperWebView';
 import { FRESHMAN_AUTH_ACTION_ID, freshmanAuthRequestSchema } from './freshmanAuth';
@@ -417,8 +418,9 @@ export async function handleAgentBridgeMessage(
           seatNo: String(seatNo),
           roomName: roomName || '열람실',
           roomId: roomId ? Number(roomId) : undefined,
-          startTime: startTime ? new Date(startTime).getTime() : Date.now(),
-          endTime: new Date(endTime).getTime(),
+          // 도서관 시각은 시간대 없는 KST 문자열("2026-12-11 18:00:00")로 온다. 시작 시각이 없으면 서비스가 정한다.
+          startTime: startTime ? parseLibraryTime(startTime) : undefined,
+          endTime: parseLibraryTime(endTime),
           totalMinutes: totalMinutes ? Number(totalMinutes) : undefined,
         });
         sendWrappedResponse({

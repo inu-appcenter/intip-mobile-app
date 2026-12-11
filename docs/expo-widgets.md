@@ -9,6 +9,7 @@
 |---|---|
 | `LibraryWatchLiveActivity.tsx` | Live Activity — 도서관 빈자리 알림 |
 | `TimetableLiveActivity.tsx` | Live Activity — 수업 (서버 push-to-start도 이 레이아웃으로 그려진다) |
+| `LibrarySeatTimeLiveActivity.tsx` | Live Activity — 도서관 좌석 남은 사용시간 (곧 종료 전환은 staleDate) |
 | `NextClassWidget`, `TodayClassesWidget`, `TimetableWidget`, `CafeteriaMenuWidget`, `BusArrivalWidget`(+`BusStopWidget`) | 홈 화면 위젯 (Android는 `expo-widgets-glance`) |
 
 디자인 원본: Figma INTIP › Live Activities › "Live Activity v2 — 횃불이"
@@ -149,6 +150,9 @@ h:mm:ss → mm:ss → m:ss로 줄여도 프레임은 그대로다. 타이머 뒤
 
 - `TimetableLiveActivityProps`는 **서버(inu-portal-server)가 push-to-start로 그대로 보낸다.** 필드 이름·타입을 바꾸면
   앱이 꺼져 있을 때 뜨는 수업 Activity가 깨진다. 추가만 하고, 새 필드는 optional로 두고 레이아웃에 기본값을 둔다.
+- `LibrarySeatTimeLiveActivityProps`도 앱만 만든다(`src/library/seatSession.ts`의 `seatTimeLiveProps`).
+- 앱이 백그라운드에서 깨어 있지 않을 때 상태를 바꾸려면 `staleDate`를 쓴다. 시스템이 그 시각에 레이아웃을 다시
+  그리고 두 번째 인자 `environment.isStale`이 `true`가 된다(좌석 LA는 종료 30분 전을 staleDate로 둬서 "곧 종료"로 바뀐다).
 - `LibraryWatchLiveActivityProps`는 앱만 만든다(`libraryOngoingService.watchLiveProps` / `watchLabels`). 그래도 앱 업데이트
   직후 떠 있던 Activity는 예전 props로 다시 그려질 수 있으니 새 필드는 optional + 대체 표기(`primary ?? targetName`).
 
