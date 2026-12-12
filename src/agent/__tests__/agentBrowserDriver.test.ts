@@ -1,7 +1,11 @@
 import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals';
 import React from 'react';
 import { act, render } from '@testing-library/react-native';
-import { AGENT_BROWSER_CAPABILITIES, AGENT_PAGE_RESULT_MESSAGE } from '@inu-appcenter/inu-action-core';
+import {
+  AGENT_BROWSER_CAPABILITIES,
+  AGENT_BROWSER_VIEWER_CAPABILITY,
+  AGENT_PAGE_RESULT_MESSAGE,
+} from '@inu-appcenter/inu-action-core';
 import {
   AgentBrowserDriverController,
   AgentBrowserWebView,
@@ -93,6 +97,45 @@ describe('AgentBrowserDriverController', () => {
     await jest.advanceTimersByTimeAsync(RENDER_SETTLE_MS);
     await backPromise;
     expect(await controller.currentUrl('t1')).toBe('https://www.inu.ac.kr/');
+  });
+
+  it('작업 화면: 보여 주기, 넘겨받기 동안 거절 신호, 돌려주기, 닫으면 closed 알림', async () => {
+    const states: any[] = [];
+    const unsubscribe = controller.subscribeViewer((st) => states.push(st));
+    expect(controller.showViewer('t1')).toBe(false);
+    expect(states.at(-1)).toMatchObject({ taskId: 't1', closed: true, visible: false });
+
+    await controller.createPage('t1');
+    expect(controller.highlightDelayMs()).toBe(0);
+    expect(controller.showViewer('t1')).toBe(true);
+    expect(controller.getViewerState()).toMatchObject({ taskId: 't1', visible: true, expanded: true, controller: 'agent' });
+    expect(controller.highlightDelayMs()).toBeGreaterThan(0);
+
+    controller.handleProgress({ tabKey: 't1', phase: 'start', op: 'click', url: '', label: '신청하기 · 누릅니다' });
+    expect(controller.getViewerState().step).toBe('신청하기 · 누릅니다');
+
+    expect(controller.setController('t1', 'user')).toBe(true);
+    expect(controller.isUserInControl('t1')).toBe(true);
+    expect(controller.isUserInControl('t2')).toBe(false);
+    expect(injectedScripts.at(-1)).toContain('__inuUserControl=true');
+    // 학생이 보는 동안에는 오래 안 써도 닫지 않는다
+    await jest.advanceTimersByTimeAsync(IDLE_CLOSE_MS + 1000);
+    expect(await controller.hasPage('t1')).toBe(true);
+
+    expect(controller.setController('t1', 'agent')).toBe(true);
+    expect(controller.isUserInControl('t1')).toBe(false);
+    expect(injectedScripts.at(-1)).toContain('__inuUserControl=false');
+
+    controller.closePage();
+    expect(states.at(-1)).toMatchObject({ taskId: 't1', closed: true, controller: 'agent' });
+    unsubscribe();
+  });
+
+  it('작업 화면 닫기(hide)는 넘겨받은 상태를 에이전트에게 돌려준다', async () => {
+    await controller.createPage('t1');
+    controller.setController('t1', 'user');
+    controller.hideViewer();
+    expect(controller.getViewerState()).toMatchObject({ visible: false, controller: 'agent' });
   });
 
   it('학교 밖 도메인 이동을 차단한다', async () => {
@@ -224,14 +267,14 @@ describe('AgentBrowserWebView & capability 보고', () => {
       data: {
         linked: true,
         studentId: '202300001',
-        capabilities: [...AGENT_BROWSER_CAPABILITIES],
+        capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY],
       },
     });
     expect(responses[1]).toMatchObject({
       type: 'getAgentCapabilitiesResult',
       requestId: 'r2',
       success: true,
-      data: { capabilities: [...AGENT_BROWSER_CAPABILITIES] },
+      data: { capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY] },
     });
     spy.mockRestore();
   });
