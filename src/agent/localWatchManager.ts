@@ -560,6 +560,8 @@ export const LocalWatchManager = {
       if (state !== 'active') return;
       // 사용자가 앱에 들어왔으면 잠금화면에 남은 "빈자리 발생" Live Activity는 이미 본 것 → 내린다.
       void LibraryOngoingService.dismissLingeringWatchActivities();
+      // 이용 시간이 끝난 좌석 Live Activity(타이머가 0:00에 멈춰 있다)도 내린다.
+      void LibraryOngoingService.endExpiredSeatTimeActivity();
       // 포그라운드 복귀 즉시 한 번 확인 (백그라운드에서 끊겼을 수 있음)
       void this.tick();
     });
