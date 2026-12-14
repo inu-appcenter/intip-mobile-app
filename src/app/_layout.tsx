@@ -11,6 +11,7 @@ import WebViewControllerPanel from "../components/WebViewControllerPanel";
 import { AcademicScraperWebView } from "../agent/AcademicScraperWebView";
 import { AgentBrowserWebView } from "../agent/AgentBrowserWebView";
 import { LocalWatchManager } from "../agent/localWatchManager";
+import { DeadlineReminderScheduler } from "../reminders/deadlineReminderScheduler";
 import { TimetableScheduler } from "../timetable/timetableScheduler";
 import {
   registerLiveActivityPushToStart,
@@ -59,6 +60,8 @@ export default function RootLayout() {
     void checkForUpdate();
     // Restore active local watch jobs (library seat / study room snipers).
     void LocalWatchManager.restoreActiveJobs();
+    // LMS 마감·도서관 예약 리마인더: 캐시 갱신 구독 + 오래됐으면 원본 재조회 후 로컬 알림 재예약.
+    DeadlineReminderScheduler.start();
 
     // Fetch each widget's data and push it. Fire-and-forget on purpose: the
     // widgets already have whatever they were last given, so nothing here

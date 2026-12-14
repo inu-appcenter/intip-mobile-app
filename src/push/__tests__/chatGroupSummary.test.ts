@@ -49,6 +49,10 @@ jest.mock('../fcmTokenSync', () => ({ registerFcmTokenRotationListener: jest.fn(
 // native widget modules this test has no use for.
 jest.mock('../../widgets/refresh', () => ({ refreshAllWidgetsIfStale: jest.fn(async () => false) }));
 jest.mock('../../native/permissions', () => ({ ensureAndroidPostNotifications: jest.fn() }));
+jest.mock('../../reminders/deadlineReminderScheduler', () => ({
+  DeadlineReminderScheduler: { refreshIfStale: jest.fn(async () => false) },
+  BACKGROUND_REFRESH_MIN_MS: 0,
+}));
 jest.mock('../../library/libraryOngoingService', () => ({
   LibraryOngoingService: {
     cancelActiveSeatSession: jest.fn(),

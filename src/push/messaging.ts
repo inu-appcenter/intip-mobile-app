@@ -48,6 +48,10 @@ import {
 import { parseLibraryTime } from '../library/seatSession';
 import { LocalWatchManager, POLLING_WATCH_TYPES } from '../agent/localWatchManager';
 import { refreshAllWidgetsIfStale } from '../widgets/refresh';
+import {
+  DeadlineReminderScheduler,
+  BACKGROUND_REFRESH_MIN_MS,
+} from '../reminders/deadlineReminderScheduler';
 import { PUSH_REFRESH_MIN_INTERVAL_MS } from '../widgets/refreshIntervals';
 
 export type { NavIntent };
@@ -540,6 +544,10 @@ export function registerBackgroundHandlers(): void {
     // a phone the app stays closed on. Awaited: the OS keeps the process alive
     // only until this handler settles. Never throws (see widgets/refresh.ts).
     await refreshAllWidgetsIfStale(PUSH_REFRESH_MIN_INTERVAL_MS);
+
+    // 같은 이유로 LMS 마감·도서관 예약 리마인더도 가끔 원본을 다시 받아 재예약한다.
+    // OS가 주는 백그라운드 실행 시간이 짧으므로 상한을 둔다. 실패해도 기존 예약은 유지된다.
+    await DeadlineReminderScheduler.refreshIfStale(BACKGROUND_REFRESH_MIN_MS, 15_000).catch(() => {});
   });
 
   // Android 16 / One UI 8 Live Notification / Rich Ongoing Activity를 위한 Foreground Service 러너 등록

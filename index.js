@@ -12,6 +12,8 @@
 import './src/widgets/headless';
 // 도서관 빈자리 감시용 iOS 백그라운드 위치 태스크 — 최상위 등록 필요 (src/library/backgroundKeepAlive.ts)
 import './src/library/watchLocationTask';
+// LMS 마감·도서관 예약 리마인더 주기 갱신 (iOS BGTaskScheduler / Android WorkManager) — 최상위 등록 필요
+import './src/reminders/deadlineReminderTask';
 import { registerBackgroundHandlers } from './src/push/messaging';
 
 import 'expo-router/entry';

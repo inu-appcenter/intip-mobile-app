@@ -1,6 +1,6 @@
 const { withProjectBuildGradle } = require("expo/config-plugins");
 
-const WORK_MANAGER_VERSION = "2.8.0";
+const WORK_MANAGER_VERSION = "2.9.1";
 const ANCHOR = "// @generated withWorkManagerVersionAlign";
 
 /**
@@ -9,6 +9,8 @@ const ANCHOR = "// @generated withWorkManagerVersionAlign";
  * extensions were folded into the main artifact, so mixing the two versions produces
  * "Duplicate class androidx.work.OneTimeWorkRequestKt" at :app:checkDebugDuplicateClasses.
  * Aligning every androidx.work artifact on one version removes the overlap.
+ * Pinned to the highest version any dependency asks for — expo-background-task
+ * (LMS deadline reminder refresh) needs 2.9.1; notifee and glance ask for 2.8.0/2.7.1.
  */
 const snippet = `
 ${ANCHOR}
