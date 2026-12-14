@@ -292,18 +292,21 @@ function followNativeStartup(): void {
     clearReleaseSplashTimer();
   };
 
+  let lastLoggedContext = '';
   const onContext = (context: Updates.UpdatesNativeStateMachineContext) => {
-    otaDebug('native context', {
-      settled,
+    if (settled) return;
+    // 다운로드 진행률 이벤트마다 찍히지 않도록 판단에 쓰는 값이 바뀔 때만 남긴다.
+    const logged = JSON.stringify({
       running: context.isStartupProcedureRunning,
       available: context.isUpdateAvailable,
       pending: context.isUpdatePending,
       latestId: manifestId(context.latestManifest),
       downloadedId: manifestId(context.downloadedManifest),
-      currentId: Updates.updateId ?? null,
-      holdingSplash: snapshot.holdingSplash,
     });
-    if (settled) return;
+    if (logged !== lastLoggedContext) {
+      lastLoggedContext = logged;
+      otaDebug('native context', { ...JSON.parse(logged), currentId: Updates.updateId ?? null });
+    }
 
     // 네이티브의 실행 절차는 "내장 번들로 되돌리기"를 적용하지 않는다. 끝난 뒤 직접 처리한다.
     if (context.rollback) {
