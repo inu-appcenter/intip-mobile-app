@@ -1,0 +1,99 @@
+name: Dev OTA Publish
+
+# ─────────────────────────────────────────────────────────────────────────
+# 내부 테스트용 개발 빌드(INTIP Dev, APP_VARIANT=development) 대상 OTA 발행.
+#
+# 수동 실행(workflow_dispatch)으로만 동작하며, dev-build.yml이 만든 개발 앱과
+# 동일한 channel("development") · runtimeVersion("3.0.13-sso.5") · 테스트
+# 포털(https://intip-test.pages.dev) 조합으로 EAS Update를 발행한다.
+# ─────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_dispatch:
+    inputs:
+      message:
+        description: "OTA 업데이트 메시지 (비우면 최신 커밋 제목 사용)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  dev-ota-publish:
+    name: Dev OTA 발행 (EAS Update → development)
+    runs-on: ubuntu-latest
+    env:
+      APP_VARIANT: development
+      EXPO_PUBLIC_ROOT_URL: https://intip-test.pages.dev
+    steps:
+      - name: Checkout (with intip-bridge submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+          registry-url: "https://npm.pkg.github.com"
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decode Firebase dev config files
+        run: |
+          echo "${{ secrets.GOOGLE_SERVICES_DEV_JSON_BASE64 }}" | base64 --decode > google-services-dev.json
+          echo "${{ secrets.GOOGLE_SERVICE_INFO_DEV_PLIST_BASE64 }}" | base64 --decode > GoogleService-Info-Dev.plist
+
+      - name: Write .env.local (테스트 포털 URL) and clear Metro cache
+        run: |
+          echo "EXPO_PUBLIC_ROOT_URL=${EXPO_PUBLIC_ROOT_URL}" > .env.local
+          rm -rf "$(node -p 'require("os").tmpdir()')"/metro-*
+
+      - name: Publish EAS Update (development)
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          INPUT_MESSAGE: ${{ inputs.message }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${EXPO_TOKEN:-}" ]; then
+            echo "::error::EXPO_TOKEN secret is not set — cannot publish an EAS Update."
+            exit 1
+          fi
+
+          RUNTIME_VERSION=$(node -e "console.log(require('./app.config.js')().expo.runtimeVersion)")
+          MESSAGE="${INPUT_MESSAGE:-$(git log -1 --pretty=%s | cut -c1-100)}"
+
+          if ! npx eas-cli@latest channel:view development --non-interactive >/dev/null 2>&1; then
+            echo "Channel 'development' does not exist — creating it (branch: development)."
+            npx eas-cli@latest channel:create development --non-interactive
+          fi
+
+          echo "Publishing to channel 'development' (runtimeVersion $RUNTIME_VERSION)"
+          npx eas-cli@latest update \
+            --branch development \
+            --platform all \
+            --message "$MESSAGE" \
+            --non-interactive
+
+          {
+            echo "## 🧪 Dev EAS Update 발행됨"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| 채널 | \`development\` |"
+            echo "| runtimeVersion | \`$RUNTIME_VERSION\` |"
+            echo "| 포털 URL | \`$EXPO_PUBLIC_ROOT_URL\` |"
+            echo "| 메세지 | $MESSAGE |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove decoded secrets and .env.local
+        if: always()
+        run: rm -f google-services-dev.json GoogleService-Info-Dev.plist .env.local
