@@ -89,6 +89,12 @@ let backgroundedAt: number | null = null;
 let appStateSub: { remove: () => void } | null = null;
 const reloadBlockers = new Set<() => boolean>();
 
+/** 개발 빌드(development 채널)에서만 OTA 판단 과정을 logcat/콘솔에 남긴다. */
+function otaDebug(message: string, data?: Record<string, unknown>): void {
+  if (Updates.channel !== 'development') return;
+  console.log(`[ota] ${message}`, data ? JSON.stringify(data) : '');
+}
+
 // ---------------------------------------------------------------------------
 // 상태 구독 (UI)
 // ---------------------------------------------------------------------------
@@ -122,6 +128,7 @@ export function useOtaSnapshot(): OtaSnapshot {
 
 /** 실행 화면이 걷혔다. 붙잡고 있던 스플래시도 놓는다. */
 export function markLaunchRevealed(): void {
+  otaDebug('launch revealed', { holdingSplash: snapshot.holdingSplash, phase: snapshot.phase });
   setSnapshot({ launchRevealed: true, holdingSplash: false });
 }
 
@@ -132,6 +139,7 @@ export function markLaunchRevealed(): void {
 export function deferLaunchApply(): void {
   if (snapshot.launchRevealed || snapshot.phase === 'applying') return;
   launchApplyDeferred = true;
+  otaDebug('launch apply deferred (intent)');
   clearReleaseSplashTimer();
   setSnapshot({ holdingSplash: false });
 }
@@ -252,6 +260,7 @@ async function reconcileLaunch(): Promise<void> {
 /** 스플래시를 ms 동안 붙잡는다. 이미 걷혔거나 적용을 미룬 실행이면 붙잡지 않는다. */
 function holdSplashFor(ms: number): void {
   clearReleaseSplashTimer();
+  otaDebug('hold splash', { ms, launchRevealed: snapshot.launchRevealed, launchApplyDeferred });
   if (snapshot.launchRevealed || launchApplyDeferred || ms <= 0) {
     setSnapshot({ holdingSplash: false });
     return;
@@ -259,6 +268,7 @@ function holdSplashFor(ms: number): void {
   setSnapshot({ holdingSplash: true });
   releaseSplashTimer = setTimeout(() => {
     releaseSplashTimer = null;
+    otaDebug('hold splash timer expired');
     setSnapshot({ holdingSplash: false });
   }, ms);
 }
@@ -283,6 +293,16 @@ function followNativeStartup(): void {
   };
 
   const onContext = (context: Updates.UpdatesNativeStateMachineContext) => {
+    otaDebug('native context', {
+      settled,
+      running: context.isStartupProcedureRunning,
+      available: context.isUpdateAvailable,
+      pending: context.isUpdatePending,
+      latestId: manifestId(context.latestManifest),
+      downloadedId: manifestId(context.downloadedManifest),
+      currentId: Updates.updateId ?? null,
+      holdingSplash: snapshot.holdingSplash,
+    });
     if (settled) return;
 
     // 네이티브의 실행 절차는 "내장 번들로 되돌리기"를 적용하지 않는다. 끝난 뒤 직접 처리한다.
@@ -317,6 +337,7 @@ function followNativeStartup(): void {
       if (snapshot.holdingSplash) {
         void applyReadyUpdate('launch');
       } else {
+        otaDebug('download done after splash released; apply on resume');
         // 이미 사용 중이다. 다음에 앱으로 돌아올 때 적용한다.
         setSnapshot({ phase: 'idle' });
       }
@@ -417,6 +438,7 @@ async function applyReadyUpdate(trigger: 'launch' | 'resume'): Promise<void> {
   const ready = readyUpdate;
   if (!ready) return;
 
+  otaDebug('apply ready update', { trigger, toUpdateId: ready.toUpdateId, blocked: isReloadBlocked() });
   if (isReloadBlocked()) {
     // 끊기면 안 되는 작업 중이다. 다음 복귀 때 다시 시도한다.
     setSnapshot({ phase: 'idle', holdingSplash: false });
@@ -478,6 +500,7 @@ export function startOtaUpdates(): void {
   if (started) return;
   started = true;
   if (!isOtaSupported()) return;
+  otaDebug('start', { updateId: Updates.updateId ?? null, channel: Updates.channel });
 
   launchedAt = Date.now();
   appStateSub = AppState.addEventListener('change', handleAppStateChange);
@@ -487,6 +510,12 @@ export function startOtaUpdates(): void {
   void (async () => {
     await reconcileLaunch();
     const { isStartupProcedureRunning, isUpdatePending } = Updates.latestContext;
+    otaDebug('launch reconciled', {
+      sinceLaunchMs: Date.now() - launchedAt,
+      isStartupProcedureRunning,
+      isUpdatePending,
+      snapshot,
+    });
     if (isStartupProcedureRunning || isUpdatePending) {
       followNativeStartup();
     } else {
