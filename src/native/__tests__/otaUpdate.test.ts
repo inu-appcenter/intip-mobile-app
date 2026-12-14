@@ -188,6 +188,34 @@ describe('otaUpdate', () => {
     });
   });
 
+  it('SecureStore 판정이 늦어져도 실행 즉시 스플래시를 붙잡아, 그 사이 받은 업데이트를 바로 적용한다', async () => {
+    const slowRead = deferred<string | null>();
+    (SecureStore.getItemAsync as jest.Mock<(key: string) => Promise<string | null>>).mockImplementationOnce(
+      () => slowRead.promise,
+    );
+    mockUpdates.latestContext = NATIVE_CHECKING;
+    startOtaUpdates();
+
+    // 판정을 기다리는 중에도 스플래시는 이미 붙잡혀 있어야 한다(웹 bridgeReady가 먼저 와도 걷히지 않게).
+    expect(getOtaSnapshot().holdingSplash).toBe(true);
+
+    // 판정이 끝나기 전에 네이티브가 다운로드를 마쳤다.
+    mockUpdates.latestContext = nativeDownloaded('bundle-new');
+    slowRead.resolve(null);
+    await flush();
+
+    expect(mockUpdates.reloadAsync).toHaveBeenCalledTimes(1);
+    expect(getOtaSnapshot()).toMatchObject({ phase: 'applying', holdingSplash: true });
+  });
+
+  it('네이티브 절차가 끝난 뒤 직접 확인해 업데이트가 없으면 붙잡은 스플래시를 바로 놓는다', async () => {
+    startOtaUpdates();
+    expect(getOtaSnapshot().holdingSplash).toBe(true);
+    await flush();
+    expect(mockUpdates.checkForUpdateAsync).toHaveBeenCalledTimes(1);
+    expect(getOtaSnapshot()).toMatchObject({ phase: 'idle', holdingSplash: false });
+  });
+
   it('재시작 후 새 번들이 실행되면 justUpdated가 켜지고 consumeJustUpdated로 소비된다', async () => {
     store.set(
       PENDING_KEY,

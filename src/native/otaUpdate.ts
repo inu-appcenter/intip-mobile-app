@@ -356,12 +356,15 @@ async function checkAndDownload(trigger: 'launch' | 'resume'): Promise<void> {
   } catch (error) {
     // 오프라인 등 확인 실패는 흔하고 사용자 영향이 없어 경고만 남긴다.
     console.warn('[ota] check failed', error);
-    setSnapshot({ phase: 'idle' });
+    if (trigger === 'launch') clearReleaseSplashTimer();
+    setSnapshot(trigger === 'launch' ? { phase: 'idle', holdingSplash: false } : { phase: 'idle' });
     return;
   }
 
   if (!check.isAvailable && !check.isRollBackToEmbedded) {
-    setSnapshot({ phase: 'idle' });
+    // 실행 직후 붙잡아 둔 스플래시는 받을 게 없으면 바로 놓는다.
+    if (trigger === 'launch') clearReleaseSplashTimer();
+    setSnapshot(trigger === 'launch' ? { phase: 'idle', holdingSplash: false } : { phase: 'idle' });
     return;
   }
 
@@ -478,6 +481,9 @@ export function startOtaUpdates(): void {
 
   launchedAt = Date.now();
   appStateSub = AppState.addEventListener('change', handleAppStateChange);
+  // 스플래시부터 동기로 붙잡는다. reconcileLaunch의 SecureStore 접근은 첫 실행에서 느릴 수 있어서,
+  // 그걸 기다린 뒤에 붙잡으면 그 사이 웹이 준비돼 스플래시가 먼저 걷히고 적용이 다음 실행으로 밀린다.
+  holdSplashFor(LAUNCH_HOLD_WINDOW_MS);
   void (async () => {
     await reconcileLaunch();
     const { isStartupProcedureRunning, isUpdatePending } = Updates.latestContext;
