@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ShouldStartLoadRequest } from 'react-native-webview/lib/WebViewTypes';
 import { PortalCredentials } from './secureStore';
+import { registerOtaReloadBlocker } from '../native/otaUpdate';
 import {
   FRESHMAN_AUTH_ACTION_ID,
   FRESHMAN_AUTH_URL,
@@ -278,8 +279,10 @@ export const AcademicScraperWebView: React.FC = () => {
       setTargetUrl(null);
     };
     notifyScraperMounted();
+    const unregisterBlocker = registerOtaReloadBlocker(() => activeScrapePromise !== null);
 
     return () => {
+      unregisterBlocker();
       triggerComponentScrape = null;
       cancelComponentScrape = null;
       if (activeTimeoutTimer) {

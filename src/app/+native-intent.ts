@@ -29,6 +29,11 @@ export function redirectSystemPath({ path, initial }: { path: string; initial: b
   }
   if (!intent) return path;
 
+  // 홈 화면에서 그냥 켜도 Android의 expo-router는 시작 URL을 `intipmobileapp(dev):///`로 만들어
+  // 여기로 넘긴다. 이건 딥링크가 아니고 어차피 `/`로 부팅하므로 아무것도 전달하지 않는다.
+  // 전달하면 WebView가 "알림·공유로 켠 실행"으로 보고 OTA 적용을 미룬다(deferLaunchApply).
+  if (initial && intent.kind === 'spa' && intent.path === '/') return '/';
+
   // A running app delivers on the next tick, after the router has acted on the
   // `/` returned below. Delivered immediately, the live subscriber pushed the
   // sub-page first and the router's navigation to `/` then popped it again —

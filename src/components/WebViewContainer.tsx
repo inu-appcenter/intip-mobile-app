@@ -62,6 +62,12 @@ import { createNativeChannel } from "../../packages/intip-bridge/src/adapters/na
 import { PROTOCOL_VERSION, type TokenInfoPayload } from "../../packages/intip-bridge/src/messages";
 import { clearCacheAndReload } from "../native/cache";
 import { saveDownload } from "../native/downloads";
+import {
+  deferLaunchApply,
+  getOtaSnapshot,
+  markLaunchRevealed,
+  useOtaSnapshot,
+} from "../native/otaUpdate";
 import { isItsmeLink } from "../itsme/itsmeLink";
 import { openItsmeLink } from "../itsme/openItsme";
 import { ensureLocationPermission } from "../native/permissions";
@@ -401,6 +407,8 @@ export default function WebViewContainer({ url, mode }: Props) {
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [overlayOpacity] = useState(() => new Animated.Value(1));
   const overlayDismissedRef = useRef(false);
+  const dismissRequestedRef = useRef(false);
+  const { holdingSplash } = useOtaSnapshot();
 
   // --- Native -> Web helpers -------------------------------------------------
   const postFcmToken = useCallback(async () => {
@@ -460,17 +468,31 @@ export default function WebViewContainer({ url, mode }: Props) {
     [flushPendingNotificationOpened],
   );
 
-  // Idempotent: the load signal and the safety timeout race, and whichever
-  // lands first owns the fade.
-  const dismissOverlay = useCallback(() => {
+  const fadeOut = useCallback(() => {
     if (overlayDismissedRef.current) return;
     overlayDismissedRef.current = true;
     Animated.timing(overlayOpacity, {
       toValue: 0,
       duration: OVERLAY_FADE_MS,
       useNativeDriver: true,
-    }).start(() => setOverlayVisible(false));
-  }, [overlayOpacity]);
+    }).start(() => {
+      setOverlayVisible(false);
+      if (isRoot) markLaunchRevealed();
+    });
+  }, [isRoot, overlayOpacity]);
+
+  // Idempotent: the load signal and the safety timeout race, and whichever
+  // lands first owns the fade.
+  const dismissOverlay = useCallback(() => {
+    dismissRequestedRef.current = true;
+    if (isRoot && getOtaSnapshot().holdingSplash) return;
+    fadeOut();
+  }, [fadeOut, isRoot]);
+
+  // A dismissal that arrived while the OTA hold was on runs once it lifts.
+  useEffect(() => {
+    if (isRoot && !holdingSplash && dismissRequestedRef.current) fadeOut();
+  }, [fadeOut, holdingSplash, isRoot]);
 
   // Collapse the native sub-stack back to root, then drive root's SPA to a
   // main-tab path. Root is always mounted (the index screen), so `driveRoot`
@@ -497,6 +519,9 @@ export default function WebViewContainer({ url, mode }: Props) {
   // `NavIntent` union, so they share this one dispatcher.
   const handleNavIntent = useCallback(
     (intent: NavIntent) => {
+      // Launched by a notification tap or a share: an OTA restart now would
+      // drop this one-shot intent. No-op once the splash is gone.
+      deferLaunchApply();
       notifyNotificationOpened(intent);
       if (intent.kind === "external") {
         WebBrowser.openBrowserAsync(intent.url).catch(() => {});
