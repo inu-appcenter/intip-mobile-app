@@ -13,6 +13,8 @@ import { parseLibraryTime } from '../library/seatSession';
 import { LmsOngoingService } from '../lms/lmsOngoingService';
 import { AcademicScraperManager } from './AcademicScraperWebView';
 import { FRESHMAN_AUTH_ACTION_ID, freshmanAuthRequestSchema } from './freshmanAuth';
+import { ScrapeCache } from './scrapeCache';
+import { DeadlineReminderScheduler } from '../reminders/deadlineReminderScheduler';
 
 export interface AgentBridgeResponse {
   type: string;
@@ -21,6 +23,8 @@ export interface AgentBridgeResponse {
   data?: any;
   errorCode?: string;
   errorMessage?: string;
+  /** 로컬 캐시에서 응답했는지 (scrapeCache.ts). 웹은 `stale`이면 "마지막 업데이트" 표시 가능 */
+  cache?: { hit: boolean; stale: boolean; cachedAt: number; rule: string };
 }
 
 /**
@@ -162,6 +166,12 @@ export async function handleAgentBridgeMessage(
     case 'savePortalAccount': {
       try {
         const { studentId, password } = payload || {};
+        const prev = await PortalSecureStore.getCredentials().catch(() => null);
+        if (prev?.studentId && prev.studentId !== studentId) {
+          // 다른 학번으로 바꿨다면 이전 사람의 캐시·예약 알림을 남기지 않는다.
+          await ScrapeCache.clearAll().catch(() => {});
+          await DeadlineReminderScheduler.cancelAll().catch(() => {});
+        }
         await PortalSecureStore.saveCredentials({ studentId, password });
         // 백그라운드에서 LMS 및 도서관 토큰도 즉시 선발급 시도 (1회 등록으로 올패스 연동)
         LmsAuthService.login({ username: studentId, password }).catch(() => {});
@@ -186,6 +196,9 @@ export async function handleAgentBridgeMessage(
         await PortalSecureStore.clearCredentials();
         await LmsAuthService.clear().catch(() => {});
         await LibraryAuthService.clear().catch(() => {});
+        // 연동 해제 후 이전 계정의 과제·예약 정보와 예약된 알림이 남지 않게 한다.
+        await ScrapeCache.clearAll().catch(() => {});
+        await DeadlineReminderScheduler.cancelAll().catch(() => {});
         sendWrappedResponse({
           type: 'deletePortalAccountResult',
           success: true,
@@ -225,6 +238,10 @@ export async function handleAgentBridgeMessage(
     case 'saveLibraryAccount': {
       try {
         const { loginId, password } = payload || {};
+        const prevLib = await LibraryAuthService.getCredentials().catch(() => null);
+        if (prevLib?.loginId && prevLib.loginId !== loginId) {
+          await ScrapeCache.clearDomain('LIBRARY').catch(() => {});
+        }
         const loginRes = await LibraryAuthService.login({ loginId, password });
         sendWrappedResponse({
           type: 'saveLibraryAccountResult',
@@ -270,6 +287,10 @@ export async function handleAgentBridgeMessage(
     case 'saveLmsAccount': {
       try {
         const { username, password } = payload || {};
+        const prevLms = await LmsAuthService.getCredentials().catch(() => null);
+        if (prevLms?.username && prevLms.username !== username) {
+          await ScrapeCache.clearDomain('LMS').catch(() => {});
+        }
         const loginRes = await LmsAuthService.login({ username, password });
         sendWrappedResponse({
           type: 'saveLmsAccountResult',
@@ -325,6 +346,7 @@ export async function handleAgentBridgeMessage(
           data: actionResult.data !== undefined ? actionResult.data : actionResult,
           errorCode: actionResult.errorCode,
           errorMessage: actionResult.errorMessage,
+          ...(actionResult.cache ? { cache: actionResult.cache } : {}),
         });
       } catch (err: any) {
         sendWrappedResponse({
@@ -333,6 +355,51 @@ export async function handleAgentBridgeMessage(
           errorCode: 'EXECUTION_ERROR',
           errorMessage: err?.message,
         });
+      }
+      return true;
+    }
+
+    case 'getDeadlineReminderSettings': {
+      try {
+        sendWrappedResponse({
+          type: 'getDeadlineReminderSettingsResult',
+          success: true,
+          // exactAlarmAllowed=false(Android)면 알림이 최대 1시간 늦을 수 있다 → openExactAlarmSettings 안내
+          data: await DeadlineReminderScheduler.getStatus(),
+        });
+      } catch (err: any) {
+        sendWrappedResponse({ type: 'getDeadlineReminderSettingsResult', success: false, errorMessage: err?.message });
+      }
+      return true;
+    }
+
+    case 'saveDeadlineReminderSettings': {
+      try {
+        const settings = await DeadlineReminderScheduler.saveSettings(payload || {});
+        sendWrappedResponse({ type: 'saveDeadlineReminderSettingsResult', success: true, data: settings });
+      } catch (err: any) {
+        sendWrappedResponse({ type: 'saveDeadlineReminderSettingsResult', success: false, errorMessage: err?.message });
+      }
+      return true;
+    }
+
+    case 'openExactAlarmSettings': {
+      try {
+        await DeadlineReminderScheduler.openExactAlarmSettings();
+        sendWrappedResponse({ type: 'openExactAlarmSettingsResult', success: true });
+      } catch (err: any) {
+        sendWrappedResponse({ type: 'openExactAlarmSettingsResult', success: false, errorMessage: err?.message });
+      }
+      return true;
+    }
+
+    case 'refreshDeadlineReminders': {
+      try {
+        // 웹의 "새로고침" 등: 캐시를 건너뛰고 원본을 받아 알림을 다시 맞춘다.
+        await DeadlineReminderScheduler.refresh({ force: Boolean(payload?.force) });
+        sendWrappedResponse({ type: 'refreshDeadlineRemindersResult', success: true });
+      } catch (err: any) {
+        sendWrappedResponse({ type: 'refreshDeadlineRemindersResult', success: false, errorMessage: err?.message });
       }
       return true;
     }

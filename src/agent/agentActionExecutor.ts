@@ -1,6 +1,6 @@
 import {
   createAgentActionExecutor,
-  type ClientActionInstruction,
+  type ClientActionInstruction as CoreClientActionInstruction,
   type ClientActionResult,
 } from '@inu-appcenter/inu-action-core';
 import { LibraryAuthService } from './libraryAuthService';
@@ -10,14 +10,25 @@ import { AcademicScraperManager } from './AcademicScraperWebView';
 import { agentBrowserDriver } from './AgentBrowserWebView';
 import { FRESHMAN_AUTH_ACTION_ID } from './freshmanAuth';
 import { saveBase64DownloadOrThrow, saveDownloadOrThrow } from '../native/downloads';
+import { ScrapeCache, type CachePolicy, type CachedActionResult } from './scrapeCache';
 
-export type { ClientActionInstruction, ClientActionResult };
+export type { ClientActionResult };
+
+export type ClientActionInstruction = CoreClientActionInstruction & {
+  /**
+   * 로컬 캐시 사용 방식 (scrapeCache.ts). 기본값은 규칙의 TTL을 따른다.
+   * - `network-only`: 당겨서 새로고침처럼 항상 원본을 받는다(받은 값은 캐시에 저장).
+   * - `cache-first`: TTL이 지났어도 캐시가 있으면 그걸 쓴다.
+   */
+  cachePolicy?: CachePolicy;
+};
 
 /**
  * 범용 클라이언트 액션 실행 엔진 (Agent Action Executor)
  * @inu-appcenter/inu-action-core 공통 실행기에 INTIP RN 어댑터(히든 웹뷰, SecureStore, 도서관·LMS 인증, 네이티브 다운로드)를 연결합니다.
  */
-export const executeAgentAction = createAgentActionExecutor({
+/** 캐시 없이 실제 요청을 수행한다. */
+export const executeAgentActionUncached = createAgentActionExecutor({
   driver: AcademicScraperManager,
   credentialStore: PortalSecureStore,
   domainAuthProviders: {
@@ -51,3 +62,16 @@ export const executeAgentAction = createAgentActionExecutor({
     highlightDelayMs: () => agentBrowserDriver.highlightDelayMs(),
   },
 });
+
+/**
+ * 캐시 가치가 높은 GET(LMS 마감 일정·강좌 정보, 도서관 내 예약 등)은 로컬 캐시를 거친다.
+ */
+export async function executeAgentAction(
+  instruction: ClientActionInstruction,
+  opts: { cachePolicy?: CachePolicy } = {}
+): Promise<CachedActionResult> {
+  // 신입생 인증은 캐시/무효화 경로를 타지 않고 바로 거부되게 한다.
+  if (instruction.actionId === FRESHMAN_AUTH_ACTION_ID) return executeAgentActionUncached(instruction);
+  const policy = opts.cachePolicy ?? instruction.cachePolicy ?? 'default';
+  return ScrapeCache.run(instruction, executeAgentActionUncached, policy);
+}
