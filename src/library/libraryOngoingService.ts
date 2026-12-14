@@ -14,7 +14,9 @@ import {
   LibraryWatchLiveActivity,
   LibraryWatchLiveActivityProps,
 } from '../widgets/LibraryWatchLiveActivity';
+import { LibrarySeatTimeLiveActivity } from '../widgets/LibrarySeatTimeLiveActivity';
 import { after } from 'expo-widgets';
+import { parseLibraryTime, seatStaleDate, seatTimeLiveProps } from './seatSession';
 
 let lastWatchLiveJson: string | null = null;
 /**
@@ -114,6 +116,53 @@ async function endWatchLiveActivities(final?: LibraryWatchLiveActivityProps, kee
     );
   }
 
+/** iOS 좌석 남은 시간 Live Activity: 같은 내용이면 update를 건너뛰고, 끝난 뒤 앱에 들어오면 내린다. */
+let lastSeatLiveJson: string | null = null;
+let lastSeatEndTime: number | null = null;
+/**
+ * 좌석 이용 시작 시각. 웹은 지금 endTime만 보내므로(시작 시각 없음) 같은 좌석이면 처음 본 시각을 진행바
+ * 기준으로 계속 쓴다(매번 Date.now()로 두면 웹이 다시 부를 때마다 진행바가 0으로 돌아간다).
+ */
+let seatSessionStart: { key: string; start: number } | null = null;
+
+function resolveSeatStart(session: LibrarySeatSession): number {
+  const key = `${session.roomId ?? session.roomName}:${session.seatId ?? session.seatNo}`;
+  if (session.startTime != null && Number.isFinite(session.startTime)) {
+    seatSessionStart = { key, start: session.startTime };
+    return session.startTime;
+  }
+  if (seatSessionStart?.key === key) return seatSessionStart.start;
+  const start = Date.now();
+  seatSessionStart = { key, start };
+  return start;
+}
+
+const SEAT_TIME_DEEP_LINK = 'intipmobileapp://services/library?tab=my';
+
+async function renderSeatTimeLiveActivity(session: LibrarySeatSession & { startTime: number }): Promise<void> {
+  const props = seatTimeLiveProps(session);
+  const json = JSON.stringify(props);
+  const [current, ...dupes] = LibrarySeatTimeLiveActivity.getInstances();
+  await Promise.all(dupes.map((d) => d.end('immediate').catch(() => {})));
+  const staleDate = seatStaleDate(session.endTime);
+  if (current) {
+    if (json === lastSeatLiveJson && dupes.length === 0) return;
+    await current.update(props, staleDate);
+  } else {
+    LibrarySeatTimeLiveActivity.start(props, SEAT_TIME_DEEP_LINK, staleDate);
+  }
+  lastSeatLiveJson = json;
+  lastSeatEndTime = session.endTime;
+}
+
+async function endSeatTimeLiveActivities(): Promise<void> {
+  lastSeatLiveJson = null;
+  lastSeatEndTime = null;
+  await Promise.all(
+    LibrarySeatTimeLiveActivity.getInstances().map((instance) => instance.end('immediate').catch(() => {})),
+  );
+}
+
 export const LIVE_UPDATE_NOWBAR_CHANNEL_ID = 'live_update_nowbar';
 export const LIBRARY_WATCH_CHANNEL_ID = LIVE_UPDATE_NOWBAR_CHANNEL_ID;
 export const LIBRARY_SEAT_SESSION_CHANNEL_ID = LIVE_UPDATE_NOWBAR_CHANNEL_ID;
@@ -142,7 +191,8 @@ export interface LibrarySeatSession {
   seatNo: string;
   roomName: string;
   roomId?: number;
-  startTime: number; // timestamp
+  /** 이용 시작(ms). 없으면 같은 좌석을 처음 본 시각 */
+  startTime?: number;
   endTime: number; // timestamp
   totalMinutes?: number;
 }
@@ -361,6 +411,16 @@ export const LibraryOngoingService = {
   },
 
   /**
+   * iOS: 앱이 활성화됐을 때 이용 시간이 이미 끝난 좌석 Live Activity를 내린다.
+   * (앱이 꺼져 있는 동안엔 종료 시각에 내릴 수 없어 타이머가 0:00에 멈춘 채 남는다.)
+   */
+  async endExpiredSeatTimeActivity(now = Date.now()): Promise<void> {
+    if (Platform.OS !== 'ios' || lastSeatEndTime == null || lastSeatEndTime > now) return;
+    seatSessionStart = null;
+    await endSeatTimeLiveActivities();
+  },
+
+  /**
    * 도서관 감시 Ongoing 알림 취소
    */
   async cancelWatchActivity(jobId?: string): Promise<void> {
@@ -390,10 +450,21 @@ export const LibraryOngoingService = {
   /**
    * 2. 도서관 좌석 이용 중 실시간 잔여시간 & 원클릭 연장/반납 Ongoing Bar 렌더링
    */
-  async renderActiveSeatSession(session: LibrarySeatSession): Promise<void> {
+  async renderActiveSeatSession(input: LibrarySeatSession): Promise<void> {
     const now = Date.now();
-    if (session.endTime <= now) {
+    if (!Number.isFinite(input.endTime)) return;
+    if (input.endTime <= now) {
       await this.cancelActiveSeatSession();
+      return;
+    }
+    const session = { ...input, startTime: resolveSeatStart(input) };
+
+    if (Platform.OS === 'ios') {
+      try {
+        await renderSeatTimeLiveActivity(session);
+      } catch (e) {
+        console.warn('[LibraryOngoingService] 좌석 남은 시간 Live Activity 실패:', e);
+      }
       return;
     }
 
@@ -520,6 +591,11 @@ export const LibraryOngoingService = {
    * 도서관 좌석 이용 세션 알림 취소
    */
   async cancelActiveSeatSession(): Promise<void> {
+    seatSessionStart = null;
+    if (Platform.OS === 'ios') {
+      await endSeatTimeLiveActivities();
+      return;
+    }
     try {
       if (Platform.OS === 'android' && IntipAndroidLiveUpdate.isNativeServiceAvailable()) {
         IntipAndroidLiveUpdate.stopLiveUpdate(LIBRARY_SEAT_SESSION_INT_ID);
@@ -550,11 +626,13 @@ export const LibraryOngoingService = {
         const updatedSeatRes = await executeAgentAction(LibraryAgentTools.getMyCurrentSeat());
         if (updatedSeatRes.success && updatedSeatRes.data) {
           const updated = updatedSeatRes.data?.data || updatedSeatRes.data;
-          if (updated?.expireTime) {
-            const endTime = new Date(updated.expireTime).getTime();
-            const startTime = updated.startTime ? new Date(updated.startTime).getTime() : Date.now();
+          const rawEnd = updated?.endTime ?? updated?.expireTime;
+          if (rawEnd) {
+            const endTime = parseLibraryTime(rawEnd);
+            const rawStart = updated.beginTime ?? updated.startTime;
+            const startTime = rawStart ? parseLibraryTime(rawStart) : undefined;
             await this.renderActiveSeatSession({
-              seatNo: String(updated.seat?.code || updated.seatNo || '좌석'),
+              seatNo: String(updated.seat?.name || updated.seat?.code || updated.seatNo || '좌석'),
               roomName: updated.room?.name || '열람실',
               roomId: updated.room?.id,
               startTime,

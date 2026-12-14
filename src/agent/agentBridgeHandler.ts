@@ -1,6 +1,7 @@
 import { Linking } from 'react-native';
 import { router } from 'expo-router';
-import { AGENT_BROWSER_CAPABILITIES } from '@inu-appcenter/inu-action-core';
+import { AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY } from '@inu-appcenter/inu-action-core';
+import { agentBrowserDriver } from './AgentBrowserWebView';
 import { PortalSecureStore } from './secureStore';
 import { fetchAcademicInfoLocally } from './academicWorker';
 import { LibraryAuthService } from './libraryAuthService';
@@ -8,6 +9,7 @@ import { LmsAuthService } from './lmsAuthService';
 import { executeAgentAction } from './agentActionExecutor';
 import { LocalWatchManager } from './localWatchManager';
 import { LibraryOngoingService } from '../library/libraryOngoingService';
+import { parseLibraryTime } from '../library/seatSession';
 import { LmsOngoingService } from '../lms/lmsOngoingService';
 import { AcademicScraperManager } from './AcademicScraperWebView';
 import { FRESHMAN_AUTH_ACTION_ID, freshmanAuthRequestSchema } from './freshmanAuth';
@@ -25,6 +27,22 @@ export interface AgentBridgeResponse {
  * AI 에이전트 관련 브릿지 메시지 핸들러
  * 메시지가 에이전트 액션인 경우 처리 후 true 반환, 아니면 false 반환
  */
+/** 웹(에이전트 화면)에 알리는 작업 화면 상태. 화면 자체가 아니라 상태만 보낸다. */
+export function toWebViewerState(
+  state: ReturnType<typeof agentBrowserDriver.getViewerState>,
+  fallbackTaskId?: string,
+) {
+  return {
+    taskId: state.taskId || fallbackTaskId || '',
+    visible: state.visible,
+    controller: state.controller,
+    url: state.url,
+    title: state.title,
+    step: state.step,
+    closed: state.closed || (Boolean(fallbackTaskId) && state.taskId !== fallbackTaskId),
+  };
+}
+
 export async function handleAgentBridgeMessage(
   raw: string,
   sendResponse: (res: AgentBridgeResponse) => void
@@ -96,7 +114,7 @@ export async function handleAgentBridgeMessage(
           data: {
             linked: creds !== null,
             studentId: creds?.studentId || '',
-            capabilities: [...AGENT_BROWSER_CAPABILITIES],
+            capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY],
           },
         });
       } catch (err: any) {
@@ -113,7 +131,30 @@ export async function handleAgentBridgeMessage(
       sendWrappedResponse({
         type: 'getAgentCapabilitiesResult',
         success: true,
-        data: { capabilities: [...AGENT_BROWSER_CAPABILITIES] },
+        data: { capabilities: [...AGENT_BROWSER_CAPABILITIES, AGENT_BROWSER_VIEWER_CAPABILITY] },
+      });
+      return true;
+    }
+
+    case 'agentBrowserViewer': {
+      // 에이전트 작업 화면 보기·넘겨받기. 화면은 앱 안에서만 보여 주고 상태만 웹에 알린다.
+      const cmd = (payload || {}) as { action?: string; taskId?: string; controller?: string; ref?: string; label?: string };
+      const taskId = typeof cmd.taskId === 'string' ? cmd.taskId : '';
+      let ok = false;
+      if (cmd.action === 'show') ok = agentBrowserDriver.showViewer(taskId, true);
+      else if (cmd.action === 'hide') {
+        agentBrowserDriver.hideViewer();
+        ok = true;
+      } else if (cmd.action === 'control' && (cmd.controller === 'user' || cmd.controller === 'agent')) {
+        ok = agentBrowserDriver.setController(taskId, cmd.controller);
+      } else if (cmd.action === 'highlight' && typeof cmd.ref === 'string') {
+        ok = await agentBrowserDriver.highlight(taskId, cmd.ref, typeof cmd.label === 'string' ? cmd.label : undefined);
+      }
+      sendWrappedResponse({
+        type: 'agentBrowserViewerResult',
+        success: ok,
+        data: { state: toWebViewerState(agentBrowserDriver.getViewerState(), taskId) },
+        ...(ok ? {} : { errorCode: 'NO_AGENT_PAGE', errorMessage: '이 작업의 화면이 열려 있지 않습니다.' }),
       });
       return true;
     }
@@ -417,8 +458,9 @@ export async function handleAgentBridgeMessage(
           seatNo: String(seatNo),
           roomName: roomName || '열람실',
           roomId: roomId ? Number(roomId) : undefined,
-          startTime: startTime ? new Date(startTime).getTime() : Date.now(),
-          endTime: new Date(endTime).getTime(),
+          // 도서관 시각은 시간대 없는 KST 문자열("2026-12-11 18:00:00")로 온다. 시작 시각이 없으면 서비스가 정한다.
+          startTime: startTime ? parseLibraryTime(startTime) : undefined,
+          endTime: parseLibraryTime(endTime),
           totalMinutes: totalMinutes ? Number(totalMinutes) : undefined,
         });
         sendWrappedResponse({

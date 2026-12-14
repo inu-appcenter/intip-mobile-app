@@ -44,4 +44,10 @@ export const executeAgentAction = createAgentActionExecutor({
   userAgent:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 INTIP-Mobile',
   agentBrowser: agentBrowserDriver,
+  // 작업 화면 보기: 학생이 넘겨받으면 거절, 진행 문구 갱신, 화면을 보고 있으면 강조 표시를 잠깐 보여 줌
+  agentBrowserViewer: {
+    isUserInControl: (tabKey) => agentBrowserDriver.isUserInControl(tabKey),
+    onProgress: (event) => agentBrowserDriver.handleProgress(event),
+    highlightDelayMs: () => agentBrowserDriver.highlightDelayMs(),
+  },
 });

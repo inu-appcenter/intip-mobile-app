@@ -32,6 +32,13 @@ jest.mock('../../widgets/LibraryWatchLiveActivity', () => ({
   },
 }));
 
+jest.mock('../../widgets/LibrarySeatTimeLiveActivity', () => ({
+  LibrarySeatTimeLiveActivity: {
+    getInstances: jest.fn(() => []),
+    start: jest.fn(),
+  },
+}));
+
 jest.mock('expo-secure-store', () => ({
   getItemAsync: jest.fn(async () => null),
   setItemAsync: jest.fn(async () => {}),

@@ -65,7 +65,8 @@ import { saveDownload } from "../native/downloads";
 import { isItsmeLink } from "../itsme/itsmeLink";
 import { openItsmeLink } from "../itsme/openItsme";
 import { ensureLocationPermission } from "../native/permissions";
-import { handleAgentBridgeMessage } from "../agent/agentBridgeHandler";
+import { handleAgentBridgeMessage, toWebViewerState } from "../agent/agentBridgeHandler";
+import { agentBrowserDriver } from "../agent/AgentBrowserWebView";
 import { handleTimetableBridgeMessage } from "../timetable/timetableBridgeHandler";
 import { clearTokenInfo, readTokenInfo, saveTokenInfo } from "../native/secureTokenStore";
 import { shareContent } from "../native/share";
@@ -552,6 +553,23 @@ export default function WebViewContainer({ url, mode }: Props) {
     resetShareIntent();
     if (intent) handleNavIntent(intent);
   }, [handleNavIntent, hasShareIntent, isRoot, resetShareIntent, shareIntent]);
+
+  // --- 에이전트 작업 화면 상태를 웹(에이전트 화면)에 알린다 -------------------
+  // 누가 조작 중인지·어느 페이지인지만 보내고, 화면 자체는 보내지 않는다.
+  useEffect(
+    () =>
+      agentBrowserDriver.subscribeViewer((state) => {
+        if (!state.taskId) return;
+        const script = `
+          window.dispatchEvent(new CustomEvent('intipAgentResult', {
+            detail: ${serializeForInjectedJs({ type: "agentBrowserState", data: toWebViewerState(state) })}
+          }));
+          true;
+        `;
+        webViewRef.current?.injectJavaScript(script);
+      }),
+    [],
+  );
 
   // --- Lifecycle: cache + notifications (root only) --------------------------
   useEffect(() => {

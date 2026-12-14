@@ -45,6 +45,7 @@ import {
   LIBRARY_WATCH_NOTIFICATION_ID,
   LIBRARY_SEAT_SESSION_NOTIFICATION_ID,
 } from '../library/libraryOngoingService';
+import { parseLibraryTime } from '../library/seatSession';
 import { LocalWatchManager, POLLING_WATCH_TYPES } from '../agent/localWatchManager';
 import { refreshAllWidgetsIfStale } from '../widgets/refresh';
 import { PUSH_REFRESH_MIN_INTERVAL_MS } from '../widgets/refreshIntervals';
@@ -213,8 +214,8 @@ async function dispatchOngoingActivityIfMatched(data?: Record<string, unknown>):
           seatNo: String(data.seatNo),
           roomName: String(data.roomName || '열람실'),
           roomId: data.roomId ? Number(data.roomId) : undefined,
-          startTime: data.startTime ? Number(data.startTime) : Date.now(),
-          endTime: Number(data.endTime),
+          startTime: data.startTime ? parseLibraryTime(data.startTime) : undefined,
+          endTime: parseLibraryTime(data.endTime),
           totalMinutes: data.totalMinutes ? Number(data.totalMinutes) : undefined,
         });
         return true;
