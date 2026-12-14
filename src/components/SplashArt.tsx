@@ -1,7 +1,7 @@
 import { Image } from "expo-image";
 import * as SplashScreen from "expo-splash-screen";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { StyleSheet, useWindowDimensions, View } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -11,7 +11,11 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 
+import { useOtaSnapshot } from "../native/otaUpdate";
 import { SPLASH_BACKGROUND, SPLASH_LOGO_RATIO, SPLASH_LOGO_WIDTH } from "../theme";
+
+/** White at ~85% so the status line reads as secondary to the logo. */
+const SPLASH_STATUS_COLOR = "rgba(255, 255, 255, 0.85)";
 
 // Geometry measured off the design (a 393 x 852 pt frame). Every decoration is
 // placed at its intrinsic viewBox size there, so these numbers reproduce the
@@ -87,6 +91,7 @@ export default function SplashArt() {
   // user instead of behind the splash that is still covering it.
   const [drawn, setDrawn] = useState(entrancePlayed);
   const displayed = useRef(0);
+  const updateMessage = useUpdateMessage();
 
   const handOff = useCallback(() => {
     if (!systemSplashHidden) {
@@ -199,8 +204,23 @@ export default function SplashArt() {
         onDisplay={onAssetDrawn}
         onError={onAssetDrawn}
       />
+      {updateMessage ? (
+        <View style={styles.status} accessibilityLiveRegion="polite">
+          <ActivityIndicator size="small" color={SPLASH_STATUS_COLOR} />
+          <Text style={styles.statusText}>{updateMessage}</Text>
+        </View>
+      ) : null}
     </View>
   );
+}
+
+/** 실행 직후 OTA를 받아 바로 적용하는 동안 로고 아래에 띄우는 문구. */
+function useUpdateMessage(): string | null {
+  const { phase, holdingSplash } = useOtaSnapshot();
+  if (!holdingSplash) return null;
+  if (phase === "downloading") return "새 버전을 받고 있어요";
+  if (phase === "applying") return "새 버전을 적용하고 있어요";
+  return null;
 }
 
 const styles = StyleSheet.create({
@@ -217,4 +237,21 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   fill: { width: "100%", height: "100%" },
+  // Pinned just below the centered logo so it stays clear of the bottom-right character illustration.
+  status: {
+    position: "absolute",
+    top: "50%",
+    marginTop: Math.ceil(SPLASH_LOGO_WIDTH / SPLASH_LOGO_RATIO / 2) + 28,
+    left: 24,
+    right: 24,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+  },
+  statusText: {
+    color: SPLASH_STATUS_COLOR,
+    fontSize: 14,
+    fontWeight: "500",
+  },
 });

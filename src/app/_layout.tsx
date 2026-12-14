@@ -7,6 +7,7 @@ import { AppState, useColorScheme } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 
+import UpdateToast from "../components/UpdateToast";
 import WebViewControllerPanel from "../components/WebViewControllerPanel";
 import { AcademicScraperWebView } from "../agent/AcademicScraperWebView";
 import { AgentBrowserWebView } from "../agent/AgentBrowserWebView";
@@ -16,7 +17,7 @@ import {
   registerLiveActivityPushToStart,
   syncLiveActivityStartToken,
 } from "../timetable/liveActivityPushToStart";
-import { checkForUpdate } from "../native/updateCheck";
+import { startOtaUpdates } from "../native/otaUpdate";
 import { requestNotificationPermission } from "../push/messaging";
 import { backgroundColorFor } from "../theme";
 import { WebViewProvider } from "../webview/WebViewContext";
@@ -55,8 +56,8 @@ export default function RootLayout() {
   useEffect(() => {
     // Ask for notification permission on first launch (alert + badge + sound).
     void requestNotificationPermission();
-    // Check for OTA updates (non-blocking; shows a prompt if one is available).
-    void checkForUpdate();
+    // OTA 업데이트: 묻지 않고 받아서 적용한다(적용 시점은 otaUpdate가 고른다).
+    startOtaUpdates();
     // Restore active local watch jobs (library seat / study room snipers).
     void LocalWatchManager.restoreActiveJobs();
 
@@ -160,6 +161,8 @@ export default function RootLayout() {
             <AcademicScraperWebView />
             {/* Hidden WebView for background agent browser actions */}
             <AgentBrowserWebView />
+            {/* OTA 적용 후 첫 화면에서 한 번 띄우는 완료 안내 */}
+            <UpdateToast />
           </WebViewProvider>
         </ShareIntentProvider>
       </KeyboardProvider>

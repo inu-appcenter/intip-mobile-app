@@ -15,6 +15,7 @@ import {
   isAllowedInuBrowseUrl,
   parseAgentPageResultMessage,
 } from '@inu-appcenter/inu-action-core';
+import { registerOtaReloadBlocker } from '../native/otaUpdate';
 
 export const IDLE_CLOSE_MS = 8 * 60 * 1000;
 export const NAV_TIMEOUT_MS = 20_000;
@@ -309,6 +310,10 @@ export class AgentBrowserDriverController implements AgentBrowserPageDriver {
     }
   }
 
+  isActive(): boolean {
+    return this.pageOpen || this.pendingCalls.size > 0;
+  }
+
   // ------------------------------------------------------------------ 작업 화면 보기
   getViewerState(): AgentViewerState {
     return {
@@ -589,7 +594,9 @@ export const AgentBrowserWebView: React.FC = () => {
       },
       setUserControl,
     });
+    const unregisterBlocker = registerOtaReloadBlocker(() => agentBrowserDriver.isActive());
     return () => {
+      unregisterBlocker();
       agentBrowserDriver.detachHost();
     };
   }, []);
