@@ -17,6 +17,13 @@ import {
 import { LibrarySeatTimeLiveActivity } from '../widgets/LibrarySeatTimeLiveActivity';
 import { after } from 'expo-widgets';
 import { parseLibraryTime, seatStaleDate, seatTimeLiveProps } from './seatSession';
+import {
+  computeAwayFrom,
+  loadSeatGeofenceState,
+  startSeatGeofence,
+  stopSeatGeofence,
+  type SeatAwayFrom,
+} from './seatGeofence';
 
 let lastWatchLiveJson: string | null = null;
 /**
@@ -139,8 +146,11 @@ function resolveSeatStart(session: LibrarySeatSession): number {
 
 const SEAT_TIME_DEEP_LINK = 'intipmobileapp://services/library?tab=my';
 
-async function renderSeatTimeLiveActivity(session: LibrarySeatSession & { startTime: number }): Promise<void> {
-  const props = seatTimeLiveProps(session);
+async function renderSeatTimeLiveActivity(
+  session: LibrarySeatSession & { startTime: number },
+  awayFrom: SeatAwayFrom = null,
+): Promise<void> {
+  const props = seatTimeLiveProps(session, 'IN_USE', awayFrom);
   const json = JSON.stringify(props);
   const [current, ...dupes] = LibrarySeatTimeLiveActivity.getInstances();
   await Promise.all(dupes.map((d) => d.end('immediate').catch(() => {})));
@@ -460,11 +470,26 @@ export const LibraryOngoingService = {
     const session = { ...input, startTime: resolveSeatStart(input) };
 
     if (Platform.OS === 'ios') {
+      // 지오펜스 상태가 있으면 "도서관/학교 밖"을 Live Activity에 반영해서 그리고,
+      // 좌석 지오펜스 감시를 시작한다 (Live Activity 실패와 무관하게 시작되어야 하므로 try 밖)
+      const geoState = await loadSeatGeofenceState();
+      const awayFrom: SeatAwayFrom =
+        geoState &&
+        geoState.session.seatNo === session.seatNo &&
+        geoState.session.roomName === session.roomName
+          ? computeAwayFrom(geoState)
+          : null;
       try {
-        await renderSeatTimeLiveActivity(session);
+        await renderSeatTimeLiveActivity(session, awayFrom);
       } catch (e) {
         console.warn('[LibraryOngoingService] 좌석 남은 시간 Live Activity 실패:', e);
       }
+      void startSeatGeofence({
+        seatNo: session.seatNo,
+        roomName: session.roomName,
+        startTime: session.startTime,
+        endTime: session.endTime,
+      });
       return;
     }
 
@@ -591,6 +616,7 @@ export const LibraryOngoingService = {
    * 도서관 좌석 이용 세션 알림 취소
    */
   async cancelActiveSeatSession(): Promise<void> {
+    void stopSeatGeofence(); // Android에서는 no-op
     seatSessionStart = null;
     if (Platform.OS === 'ios') {
       await endSeatTimeLiveActivities();
@@ -603,6 +629,23 @@ export const LibraryOngoingService = {
       await stopNotifeeForegroundServiceSafely(LIBRARY_SEAT_SESSION_NOTIFICATION_ID);
     } catch (e) {
       console.warn('[LibraryOngoingService] 좌석 세션 알림 취소 실패:', e);
+    }
+  },
+
+  /**
+   * iOS: 지오펜스 이벤트로 "도서관/학교 밖" 상태가 바뀌었을 때 좌석 Live Activity 갱신.
+   * renderSeatTimeLiveActivity가 JSON 기준 중복을 걸러주므로 반복 호출도 싸다.
+   */
+  async updateSeatAway(
+    session: { seatNo: string; roomName: string; startTime: number; endTime: number },
+    awayFrom: SeatAwayFrom,
+  ): Promise<void> {
+    if (Platform.OS !== 'ios') return;
+    if (session.endTime <= Date.now()) return;
+    try {
+      await renderSeatTimeLiveActivity(session, awayFrom);
+    } catch (e) {
+      console.warn('[LibraryOngoingService] 좌석 이탈 Live Activity 실패:', e);
     }
   },
 

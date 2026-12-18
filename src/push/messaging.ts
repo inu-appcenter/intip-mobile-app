@@ -46,6 +46,11 @@ import {
   LIBRARY_SEAT_SESSION_NOTIFICATION_ID,
 } from '../library/libraryOngoingService';
 import { parseLibraryTime } from '../library/seatSession';
+import {
+  SEAT_AWAY_NOTIFICATION_ID,
+  SEAT_KEEP_ACTION_ID,
+  SEAT_RETURN_ACTION_ID,
+} from '../library/seatGeofenceIds';
 import { LocalWatchManager, POLLING_WATCH_TYPES } from '../agent/localWatchManager';
 import { refreshAllWidgetsIfStale } from '../widgets/refresh';
 import {
@@ -485,6 +490,23 @@ export function subscribeNotificationOpen(cb: (intent: NavIntent) => void): () =
       void pruneChatGroupSummary(detail.notification?.data);
       return;
     }
+    if (
+      type === EventType.ACTION_PRESS &&
+      detail.pressAction?.id === SEAT_RETURN_ACTION_ID
+    ) {
+      // 포그라운드에서 "반납하기"를 누르면 일반 라우팅 없이 바로 반납한다
+      void LibraryOngoingService.handleQuickReturn();
+      return;
+    }
+    if (
+      type === EventType.ACTION_PRESS &&
+      detail.pressAction?.id === SEAT_KEEP_ACTION_ID
+    ) {
+      void notifee
+        .cancelNotification(detail.notification?.id ?? SEAT_AWAY_NOTIFICATION_ID)
+        .catch(() => {});
+      return;
+    }
     if (type === EventType.PRESS || type === EventType.ACTION_PRESS) {
       if (isDuplicate(detail.notification?.id)) return;
       void clearChatGroup(detail.notification?.data);
@@ -689,8 +711,14 @@ export function registerBackgroundHandlers(): void {
         await LibraryOngoingService.handleQuickExtend();
         return;
       }
-      if (pressActionId === 'library_return_seat') {
+      if (pressActionId === SEAT_RETURN_ACTION_ID) {
         await LibraryOngoingService.handleQuickReturn();
+        return;
+      }
+      if (pressActionId === SEAT_KEEP_ACTION_ID) {
+        await notifee
+          .cancelNotification(detail.notification?.id ?? SEAT_AWAY_NOTIFICATION_ID)
+          .catch(() => {});
         return;
       }
       if (pressActionId === 'cancel_library_watch') {

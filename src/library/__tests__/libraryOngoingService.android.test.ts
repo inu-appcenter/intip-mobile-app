@@ -18,6 +18,13 @@ jest.mock('../../agent/agentActionExecutor', () => ({
   executeAgentAction: jest.fn(),
 }));
 
+jest.mock('../seatGeofence', () => ({
+  startSeatGeofence: jest.fn(async () => 'NOT_IOS'),
+  stopSeatGeofence: jest.fn(async () => {}),
+  loadSeatGeofenceState: jest.fn(async () => null),
+  computeAwayFrom: jest.fn(() => null),
+}));
+
 jest.mock('../backgroundKeepAlive', () => ({
   BackgroundKeepAlive: {
     start: jest.fn(async () => 'none'),

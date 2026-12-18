@@ -44,6 +44,7 @@ export function seatStaleDate(endTime: number, now = Date.now()): Date {
 export function seatTimeLiveProps(
   session: { seatNo: string; roomName: string; startTime: number; endTime: number },
   phase: LibrarySeatTimeLiveActivityProps['phase'] = 'IN_USE',
+  awayFrom: 'LIBRARY' | 'CAMPUS' | null = null,
 ): LibrarySeatTimeLiveActivityProps {
   return {
     phase,
@@ -51,5 +52,7 @@ export function seatTimeLiveProps(
     startTimestamp: session.startTime,
     endTimestamp: session.endTime,
     endingSoonMinutes: SEAT_ENDING_SOON_MINUTES,
+    // null이면 키를 아예 넣지 않는다 (기존 props와 동일하게 유지)
+    ...(awayFrom ? { awayFrom } : {}),
   };
 }
