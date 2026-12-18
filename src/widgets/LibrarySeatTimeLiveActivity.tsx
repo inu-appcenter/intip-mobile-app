@@ -31,6 +31,8 @@ export type LibrarySeatTimeLiveActivityProps = {
   endTimestamp: number;
   /** 이 시간(분) 이하로 남으면 "곧 종료" 색·문구. 기본 30 */
   endingSoonMinutes?: number;
+  /** 좌석 이용 중 도서관/학교를 벗어났을 때 (지오펜스 이탈 상태) */
+  awayFrom?: 'LIBRARY' | 'CAMPUS';
 };
 
 /**
@@ -42,6 +44,7 @@ export type LibrarySeatTimeLiveActivityProps = {
  * - 이용 중(파랑): "제1열람실 112번 / 남은 시간 2:14:30 / 18:00까지 이용" + 진행바
  * - 곧 종료(노랑, 30분 이하): "… / 남은 시간 24:10 / 연장하려면 눌러서 열기"
  * - 이용 종료(회색): "… / 이용 시간이 끝났어요"
+ * - 도서관/학교 밖(이용 중): "… / 도서관 밖이에요 · 다 쓰면 반납해 주세요" 또는 "학교 밖이에요 · 반납을 잊지 마세요"
  *
  * 앱은 iOS 백그라운드에서 깨어 있지 않으므로 "곧 종료" 전환은 staleDate(종료 30분 전)에 맡긴다. 시스템이
  * stale이 될 때 다시 그리고, 그때의 Date.now()로 단계를 정한다(environment.isStale도 같은 신호).
@@ -81,7 +84,15 @@ const LibrarySeatTimeLiveActivityLayout: LiveActivityComponent<LibrarySeatTimeLi
   // toLocaleTimeString은 위젯 확장 로케일(en)을 따르므로 직접 포맷한다.
   const pad = (n: number) => (n < 10 ? `0${n}` : `${n}`);
   const endText = `${pad(endDate.getHours())}:${pad(endDate.getMinutes())}`;
-  const subText = isEnded ? '' : isSoon ? '연장하려면 눌러서 열기' : `${endText}까지 이용`;
+  const subText = isEnded
+    ? ''
+    : props.awayFrom === 'CAMPUS'
+      ? '학교 밖이에요 · 반납을 잊지 마세요'
+      : props.awayFrom === 'LIBRARY'
+        ? '도서관 밖이에요 · 다 쓰면 반납해 주세요'
+        : isSoon
+          ? '연장하려면 눌러서 열기'
+          : `${endText}까지 이용`;
 
   // 타이머 폭: 렌더 시점 형식(앞으로 가장 긴 형식) 기준으로 고정, 타이머는 줄 끝에 둔다(docs/expo-widgets.md 2-5).
   const remainingMs = props.endTimestamp - now;
