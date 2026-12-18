@@ -19,7 +19,7 @@ jest.mock('../../agent/agentActionExecutor', () => ({
 }));
 
 jest.mock('../seatGeofence', () => ({
-  startSeatGeofence: jest.fn(async () => 'NOT_IOS'),
+  startSeatGeofence: jest.fn(async () => 'STARTED'),
   stopSeatGeofence: jest.fn(async () => {}),
   loadSeatGeofenceState: jest.fn(async () => null),
   computeAwayFrom: jest.fn(() => null),
@@ -140,6 +140,30 @@ describe('LibraryOngoingService & LocalWatchManager (Android Native Multi-Sessio
     expect(call.seatNo).toBe('43');
     expect(call.authToken).toBe('test-pyxis-token');
     expect(call.shortCriticalText.length).toBeLessThanOrEqual(7);
+  });
+
+  it('좌석 세션: 지오펜스를 시작하고, 이탈 상태면 진행 알림에 이탈 문구를 넣는다', async () => {
+    const geo = jest.requireMock('../seatGeofence') as {
+      startSeatGeofence: jest.Mock<any>;
+      loadSeatGeofenceState: jest.Mock<any>;
+      computeAwayFrom: jest.Mock<any>;
+    };
+    const now = Date.now();
+    const seat = { seatId: 7, seatNo: '112', roomName: '제1열람실', roomId: 1, startTime: now, endTime: now + 3600_000 };
+
+    await LibraryOngoingService.renderActiveSeatSession(seat);
+    expect(geo.startSeatGeofence).toHaveBeenCalledWith(
+      expect.objectContaining({ seatNo: '112', roomName: '제1열람실', seatId: 7, roomId: 1 }),
+    );
+    let call = mockLiveUpdate.startOrUpdateLiveUpdate.mock.calls[0][0] as any;
+    expect(call.details).toBe('퇴실 전 연장 또는 반납할 수 있어요');
+
+    geo.loadSeatGeofenceState.mockResolvedValueOnce({ session: { seatNo: '112', roomName: '제1열람실' } });
+    geo.computeAwayFrom.mockReturnValueOnce('CAMPUS');
+    await LibraryOngoingService.updateSeatAway(seat, 'CAMPUS');
+    call = mockLiveUpdate.startOrUpdateLiveUpdate.mock.calls[1][0] as any;
+    expect(call.details).toBe('학교 밖이에요 · 반납을 잊지 마세요');
+    expect(call.text).toContain('학교 밖이에요');
   });
 
   it('cancels only the specific library watch ID and never touches timetable ID 1001', async () => {

@@ -1,19 +1,25 @@
 /**
- * iOS 지오펜스 좌석 감시 — 좌석 이용 세션 동안에만 도서관/캠퍼스 지역을 감시하고,
- * 벗어나면 로컬 알림(반납할까요?)을 띄운다. Android는 전부 no-op.
+ * 지오펜스 좌석 감시 (iOS·Android) — 좌석 이용 세션 동안에만 도서관/캠퍼스 지역을 감시하고,
+ * 벗어나면 로컬 알림(반납할까요?)을 띄운다.
+ *
+ * - iOS: CLCircularRegion 감시. 권한은 '항상 허용'이 필요하고, 포그라운드 권한은 여기서 묻지 않는다.
+ * - Android: Play Geofencing API. ACCESS_BACKGROUND_LOCATION('항상 허용')이 필요하다. Play 정책상
+ *   백그라운드 위치는 요청 전에 앱 안에서 용도를 먼저 알려야 하므로(prominent disclosure),
+ *   앱이 켜져 있을 때 한 번만 안내 다이얼로그를 띄운 뒤 권한을 요청한다.
  *
  * 위치 값은 저장하지도 전송하지도 않는다. 오직 지역 안/밖 상태만 SecureStore에 저장한다.
  * 잠긴 상태에서도 백그라운드 태스크가 읽어야 하므로 AFTER_FIRST_UNLOCK 옵션을 쓴다
  * (src/widgets/data/location.ts와 같은 패턴).
  */
-import { AppState, Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as SecureStore from 'expo-secure-store';
-import notifee from '@notifee/react-native';
+import notifee, { AndroidImportance, AndroidVisibility } from '@notifee/react-native';
 import { seatHeadline } from './seatSession';
 import {
   SEAT_AWAY_CATEGORY_ID,
+  SEAT_AWAY_CHANNEL_ID,
   SEAT_AWAY_NOTIFICATION_ID,
   SEAT_KEEP_ACTION_ID,
   SEAT_RETURN_ACTION_ID,
@@ -33,13 +39,17 @@ export const SEAT_GEOFENCE_REGIONS: Record<
   CAMPUS: { identifier: 'intip-seat-campus', latitude: 37.375, longitude: 126.6326, radius: 500 },
 };
 
-export { SEAT_AWAY_CATEGORY_ID, SEAT_AWAY_NOTIFICATION_ID, SEAT_KEEP_ACTION_ID, SEAT_RETURN_ACTION_ID };
+export { SEAT_AWAY_CATEGORY_ID, SEAT_AWAY_CHANNEL_ID, SEAT_AWAY_NOTIFICATION_ID, SEAT_KEEP_ACTION_ID, SEAT_RETURN_ACTION_ID };
 
 export interface SeatGeofenceSession {
   seatNo: string;
   roomName: string;
   startTime: number;
   endTime: number;
+  /** Android 진행 알림을 이탈 상태로 다시 그릴 때 필요한 값 (없어도 됨) */
+  seatId?: number;
+  roomId?: number;
+  totalMinutes?: number;
 }
 
 export interface SeatGeofenceState {
@@ -55,6 +65,8 @@ export interface SeatGeofenceState {
 export type SeatAwayFrom = 'LIBRARY' | 'CAMPUS' | null;
 
 const STATE_KEY = 'library_seat_geofence_state';
+/** Android: 백그라운드 위치 안내 다이얼로그를 이미 보여줬는지 (설치당 한 번) */
+const ANDROID_DISCLOSURE_KEY = 'library_seat_geofence_android_disclosed';
 
 /**
  * 잠긴 폰에서도 읽히는 옵션 (세션 토큰과 같은 이유). iOS는 기존 항목의 accessibility를
@@ -128,10 +140,65 @@ export async function ensureSeatAwayCategory(): Promise<void> {
   }
 }
 
-export type StartSeatGeofenceResult = 'STARTED' | 'NO_PERMISSION' | 'NOT_IOS' | 'UNAVAILABLE';
+export type StartSeatGeofenceResult = 'STARTED' | 'NO_PERMISSION' | 'UNSUPPORTED' | 'UNAVAILABLE';
+
+function isSupportedPlatform(): boolean {
+  return Platform.OS === 'ios' || Platform.OS === 'android';
+}
+
+/** iOS: 포그라운드 권한은 묻지 않고, 앱이 켜져 있으면 '항상 허용'만 요청한다. */
+async function ensureIosPermission(): Promise<boolean> {
+  const fg = await Location.getForegroundPermissionsAsync();
+  if (!fg.granted) return false; // 포그라운드 권한은 여기서 요청하지 않는다
+  const bg = await Location.getBackgroundPermissionsAsync();
+  if (bg.granted) return true;
+  if (bg.canAskAgain && AppState.currentState === 'active') {
+    return (await Location.requestBackgroundPermissionsAsync()).granted;
+  }
+  return false;
+}
+
+/** 백그라운드 위치를 왜 쓰는지 먼저 알리는 다이얼로그. 허용을 누르면 true. */
+function confirmAndroidDisclosure(): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert(
+      '도서관·학교를 벗어나면 알려드릴까요?',
+      '좌석을 이용하는 동안 도서관이나 학교를 벗어나면 반납 알림을 보내요. ' +
+        '앱을 닫아 둬도 알 수 있도록 위치 권한을 \'항상 허용\'으로 바꿔 주세요.\n\n' +
+        '위치는 도서관·학교 안에 있는지만 확인하고 저장하거나 전송하지 않아요. ' +
+        '좌석을 반납하면 바로 꺼져요.',
+      [
+        { text: '나중에', style: 'cancel', onPress: () => resolve(false) },
+        { text: '설정하기', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    );
+  });
+}
+
+/**
+ * Android: 이미 '항상 허용'이면 바로 true. 아니면 앱이 켜져 있을 때 설치당 한 번만
+ * 안내 다이얼로그 → 포그라운드 권한 → 백그라운드 권한 순서로 요청한다
+ * (Android 11+는 백그라운드 권한을 설정 화면에서 고르게 된다).
+ */
+async function ensureAndroidPermission(): Promise<boolean> {
+  const fg = await Location.getForegroundPermissionsAsync();
+  const bg = await Location.getBackgroundPermissionsAsync();
+  if (fg.granted && bg.granted) return true;
+  if (AppState.currentState !== 'active') return false;
+  if (await SecureStore.getItemAsync(ANDROID_DISCLOSURE_KEY)) return false;
+  await SecureStore.setItemAsync(ANDROID_DISCLOSURE_KEY, '1');
+
+  if (!(await confirmAndroidDisclosure())) return false;
+  if (!fg.granted) {
+    if (!fg.canAskAgain) return false;
+    if (!(await Location.requestForegroundPermissionsAsync()).granted) return false;
+  }
+  return (await Location.requestBackgroundPermissionsAsync()).granted;
+}
 
 export async function startSeatGeofence(session: SeatGeofenceSession): Promise<StartSeatGeofenceResult> {
-  if (Platform.OS !== 'ios') return 'NOT_IOS';
+  if (!isSupportedPlatform()) return 'UNSUPPORTED';
   try {
     const prev = await loadSeatGeofenceState();
     if (!prev || !sameSession(prev.session, session)) {
@@ -146,14 +213,9 @@ export async function startSeatGeofence(session: SeatGeofenceSession): Promise<S
 
     if (!(await TaskManager.isAvailableAsync())) return 'UNAVAILABLE';
 
-    const fg = await Location.getForegroundPermissionsAsync();
-    if (!fg.granted) return 'NO_PERMISSION'; // 포그라운드 권한은 여기서 요청하지 않는다
-    const bg = await Location.getBackgroundPermissionsAsync();
-    let bgGranted = bg.granted;
-    if (!bgGranted && bg.canAskAgain && AppState.currentState === 'active') {
-      bgGranted = (await Location.requestBackgroundPermissionsAsync()).granted;
-    }
-    if (!bgGranted) return 'NO_PERMISSION';
+    const granted =
+      Platform.OS === 'android' ? await ensureAndroidPermission() : await ensureIosPermission();
+    if (!granted) return 'NO_PERMISSION';
 
     if (await Location.hasStartedGeofencingAsync(SEAT_GEOFENCE_TASK)) {
       // 이미 돌고 있으면 재시작하지 않는다 (재시작하면 초기 상태가 다시 방출됨)
@@ -180,9 +242,9 @@ export async function startSeatGeofence(session: SeatGeofenceSession): Promise<S
   }
 }
 
-/** 세션 종료 시 호출. Android에서는 no-op. 절대 throw하지 않는다. */
+/** 세션 종료 시 호출. 절대 throw하지 않는다. */
 export async function stopSeatGeofence(): Promise<void> {
-  if (Platform.OS !== 'ios') return;
+  if (!isSupportedPlatform()) return;
   try {
     await saveSeatGeofenceState(null);
     if (await Location.hasStartedGeofencingAsync(SEAT_GEOFENCE_TASK)) {
@@ -202,6 +264,15 @@ export async function showSeatAwayNotification(
   try {
     const headline = seatHeadline(session.roomName, session.seatNo);
     const isCampus = key === 'CAMPUS';
+    if (Platform.OS === 'android') {
+      await notifee.createChannel({
+        id: SEAT_AWAY_CHANNEL_ID,
+        name: '좌석 반납 알림',
+        description: '좌석 이용 중 도서관·학교를 벗어나면 알려요',
+        importance: AndroidImportance.HIGH,
+        visibility: AndroidVisibility.PUBLIC,
+      });
+    }
     await notifee.displayNotification({
       id: SEAT_AWAY_NOTIFICATION_ID,
       title: isCampus ? '학교를 벗어났어요' : '도서관을 벗어났어요',
@@ -213,6 +284,17 @@ export async function showSeatAwayNotification(
         categoryId: SEAT_AWAY_CATEGORY_ID,
         sound: 'default',
         interruptionLevel: isCampus ? 'timeSensitive' : 'active',
+      },
+      android: {
+        channelId: SEAT_AWAY_CHANNEL_ID,
+        importance: AndroidImportance.HIGH,
+        visibility: AndroidVisibility.PUBLIC,
+        autoCancel: true,
+        pressAction: { id: 'default', launchActivity: 'default' },
+        actions: [
+          { title: '반납하기', pressAction: { id: SEAT_RETURN_ACTION_ID } },
+          { title: '계속 이용', pressAction: { id: SEAT_KEEP_ACTION_ID } },
+        ],
       },
     });
   } catch (e) {

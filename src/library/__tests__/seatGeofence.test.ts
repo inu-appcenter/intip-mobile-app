@@ -6,12 +6,14 @@ const mockStore = new Map<string, string>();
 jest.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   AppState: { currentState: 'active' },
+  Alert: { alert: jest.fn() },
 }));
 
 jest.mock('expo-location', () => ({
   GeofencingEventType: { Enter: 1, Exit: 2 },
   getForegroundPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
   getBackgroundPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
+  requestForegroundPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
   requestBackgroundPermissionsAsync: jest.fn(async () => ({ granted: true, canAskAgain: true })),
   startGeofencingAsync: jest.fn(async () => {}),
   stopGeofencingAsync: jest.fn(async () => {}),
@@ -29,7 +31,10 @@ jest.mock('@notifee/react-native', () => ({
     displayNotification: jest.fn(async () => {}),
     cancelNotification: jest.fn(async () => {}),
     setNotificationCategories: jest.fn(async () => {}),
+    createChannel: jest.fn(async () => 'library_seat_away'),
   },
+  AndroidImportance: { HIGH: 4 },
+  AndroidVisibility: { PUBLIC: 1 },
 }));
 
 jest.mock('expo-secure-store', () => ({
@@ -43,13 +48,16 @@ jest.mock('expo-secure-store', () => ({
   }),
 }));
 
-import { Platform } from 'react-native';
+import { Alert, AppState, Platform } from 'react-native';
 import * as Location from 'expo-location';
 import notifee from '@notifee/react-native';
 import {
   SEAT_GEOFENCE_REGIONS,
   SEAT_AWAY_NOTIFICATION_ID,
   SEAT_AWAY_CATEGORY_ID,
+  SEAT_AWAY_CHANNEL_ID,
+  SEAT_RETURN_ACTION_ID,
+  SEAT_KEEP_ACTION_ID,
   startSeatGeofence,
   stopSeatGeofence,
   handleSeatGeofenceEvent,
@@ -60,6 +68,7 @@ import {
 const mockLocation = Location as unknown as {
   getForegroundPermissionsAsync: jest.Mock<any>;
   getBackgroundPermissionsAsync: jest.Mock<any>;
+  requestForegroundPermissionsAsync: jest.Mock<any>;
   requestBackgroundPermissionsAsync: jest.Mock<any>;
   startGeofencingAsync: jest.Mock<any>;
   stopGeofencingAsync: jest.Mock<any>;
@@ -70,7 +79,17 @@ const mockNotifee = notifee as unknown as {
   displayNotification: jest.Mock<any>;
   cancelNotification: jest.Mock<any>;
   setNotificationCategories: jest.Mock<any>;
+  createChannel: jest.Mock<any>;
 };
+
+const mockAlert = (Alert as unknown as { alert: jest.Mock<any> }).alert;
+
+/** 안내 다이얼로그에서 index번째 버튼을 누른 것처럼 동작 */
+function answerDisclosure(buttonIndex: number) {
+  mockAlert.mockImplementation(((_t: string, _m: string, buttons: { onPress?: () => void }[]) => {
+    buttons[buttonIndex]?.onPress?.();
+  }) as any);
+}
 
 const NOW = 1_800_000_000_000;
 const session: SeatGeofenceSession = {
@@ -96,6 +115,10 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockStore.clear();
   (Platform as any).OS = 'ios';
+  (AppState as any).currentState = 'active';
+  mockAlert.mockReset();
+  mockLocation.requestForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
+  mockLocation.requestBackgroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
   mockLocation.getForegroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
   mockLocation.getBackgroundPermissionsAsync.mockResolvedValue({ granted: true, canAskAgain: true });
   mockLocation.hasStartedGeofencingAsync.mockResolvedValue(false);
@@ -218,11 +241,79 @@ describe('stopSeatGeofence', () => {
   });
 });
 
-describe('Android에서는 no-op', () => {
-  it('startSeatGeofence는 NOT_IOS를 반환하고 아무것도 하지 않는다', async () => {
+describe('Android', () => {
+  beforeEach(() => {
     (Platform as any).OS = 'android';
+  });
+
+  it('이미 항상 허용이면 안내 없이 두 지역을 등록한다', async () => {
     const result = await startSeatGeofence(session);
-    expect(result).toBe('NOT_IOS');
+    expect(result).toBe('STARTED');
+    expect(mockAlert).not.toHaveBeenCalled();
+    expect(mockLocation.startGeofencingAsync).toHaveBeenCalledTimes(1);
+    expect(mockLocation.startGeofencingAsync.mock.calls[0][1]).toHaveLength(2);
+  });
+
+  it('권한이 없으면 안내 다이얼로그 후 포그라운드 → 백그라운드 순서로 요청한다', async () => {
+    mockLocation.getForegroundPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+    mockLocation.getBackgroundPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+    answerDisclosure(1);
+    const result = await startSeatGeofence(session);
+    expect(result).toBe('STARTED');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+    expect(mockLocation.requestForegroundPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(mockLocation.requestBackgroundPermissionsAsync).toHaveBeenCalledTimes(1);
+    expect(mockLocation.requestForegroundPermissionsAsync.mock.invocationCallOrder[0]).toBeLessThan(
+      mockLocation.requestBackgroundPermissionsAsync.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('안내에서 나중에를 누르면 권한을 묻지 않고, 다음 세션에서도 다시 안내하지 않는다', async () => {
+    mockLocation.getBackgroundPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+    answerDisclosure(0);
+    expect(await startSeatGeofence(session)).toBe('NO_PERMISSION');
+    expect(mockLocation.requestBackgroundPermissionsAsync).not.toHaveBeenCalled();
+
+    expect(await startSeatGeofence({ ...session, seatNo: '200' })).toBe('NO_PERMISSION');
+    expect(mockAlert).toHaveBeenCalledTimes(1);
+    expect(mockLocation.startGeofencingAsync).not.toHaveBeenCalled();
+  });
+
+  it('앱이 백그라운드면 안내도 요청도 하지 않는다', async () => {
+    mockLocation.getBackgroundPermissionsAsync.mockResolvedValue({ granted: false, canAskAgain: true });
+    (AppState as any).currentState = 'background';
+    expect(await startSeatGeofence(session)).toBe('NO_PERMISSION');
+    expect(mockAlert).not.toHaveBeenCalled();
+  });
+
+  it('이탈 알림은 전용 채널과 반납하기·계속 이용 액션으로 띄운다', async () => {
+    await startSeatGeofence(session);
+    await handleSeatGeofenceEvent(enter('LIBRARY'), NOW + 1000);
+    await handleSeatGeofenceEvent(exit('CAMPUS'), NOW + 2000);
+    expect(mockNotifee.createChannel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: SEAT_AWAY_CHANNEL_ID }),
+    );
+    const n = mockNotifee.displayNotification.mock.calls[0][0] as any;
+    expect(n.title).toBe('학교를 벗어났어요');
+    expect(n.android.channelId).toBe(SEAT_AWAY_CHANNEL_ID);
+    expect(n.android.actions.map((a: any) => a.pressAction.id)).toEqual([
+      SEAT_RETURN_ACTION_ID,
+      SEAT_KEEP_ACTION_ID,
+    ]);
+  });
+
+  it('stopSeatGeofence는 감시를 멈춘다', async () => {
+    mockLocation.hasStartedGeofencingAsync.mockResolvedValue(true);
+    await stopSeatGeofence();
+    expect(mockLocation.stopGeofencingAsync).toHaveBeenCalled();
+  });
+});
+
+describe('지원하지 않는 플랫폼은 no-op', () => {
+  it('startSeatGeofence는 UNSUPPORTED를 반환하고 아무것도 하지 않는다', async () => {
+    (Platform as any).OS = 'web';
+    const result = await startSeatGeofence(session);
+    expect(result).toBe('UNSUPPORTED');
     expect(mockLocation.startGeofencingAsync).not.toHaveBeenCalled();
     expect(mockStore.size).toBe(0);
     await stopSeatGeofence();
