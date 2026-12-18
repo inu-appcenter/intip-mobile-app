@@ -222,6 +222,17 @@ describe('handleSeatGeofenceEvent', () => {
     expect(await loadSeatGeofenceState()).toBeNull();
   });
 
+  it('동시에 온 이벤트도 서로 덮어쓰지 않는다 (Android는 지역마다 태스크를 따로 실행)', async () => {
+    await startSeatGeofence(session);
+    await Promise.all([
+      handleSeatGeofenceEvent(enter('LIBRARY'), NOW + 1000),
+      handleSeatGeofenceEvent(enter('CAMPUS'), NOW + 1000),
+    ]);
+    const state = await loadSeatGeofenceState();
+    expect(state?.inside).toEqual({ LIBRARY: true, CAMPUS: true });
+    expect(state?.seenInside).toEqual({ LIBRARY: true, CAMPUS: true });
+  });
+
   it('알 수 없는 지역 id는 null', async () => {
     await startSeatGeofence(session);
     const r = await handleSeatGeofenceEvent(
@@ -300,6 +311,16 @@ describe('Android', () => {
       SEAT_RETURN_ACTION_ID,
       SEAT_KEEP_ACTION_ID,
     ]);
+  });
+
+  it('권한이 없어 감시 조회가 실패해도 상태와 이탈 알림은 정리한다', async () => {
+    await startSeatGeofence(session);
+    mockLocation.hasStartedGeofencingAsync.mockRejectedValue(
+      new Error('Not authorized to use background location services'),
+    );
+    await stopSeatGeofence();
+    expect(await loadSeatGeofenceState()).toBeNull();
+    expect(mockNotifee.cancelNotification).toHaveBeenCalledWith(SEAT_AWAY_NOTIFICATION_ID);
   });
 
   it('stopSeatGeofence는 감시를 멈춘다', async () => {

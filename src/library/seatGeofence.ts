@@ -245,15 +245,17 @@ export async function startSeatGeofence(session: SeatGeofenceSession): Promise<S
 /** 세션 종료 시 호출. 절대 throw하지 않는다. */
 export async function stopSeatGeofence(): Promise<void> {
   if (!isSupportedPlatform()) return;
+  await saveSeatGeofenceState(null);
   try {
-    await saveSeatGeofenceState(null);
+    // Android는 백그라운드 위치 권한이 없으면(거부·회수) 조회 자체가 예외를 던진다.
+    // 그 경우 OS가 이미 감시를 멈췄으므로 무시하고, 알림 정리는 따로 진행한다.
     if (await Location.hasStartedGeofencingAsync(SEAT_GEOFENCE_TASK)) {
       await Location.stopGeofencingAsync(SEAT_GEOFENCE_TASK);
     }
-    await notifee.cancelNotification(SEAT_AWAY_NOTIFICATION_ID).catch(() => {});
   } catch (e) {
     console.warn('[SeatGeofence] stop failed:', e);
   }
+  await notifee.cancelNotification(SEAT_AWAY_NOTIFICATION_ID).catch(() => {});
 }
 
 /** 지역 벗어남 알림. 테스트에서 직접 부를 수 있게 export. */
@@ -309,18 +311,36 @@ function regionKeyOf(identifier?: string): SeatRegionKey | null {
   return null;
 }
 
-/**
- * 지오펜스 이벤트 처리. 백그라운드 태스크(seatGeofenceTask.ts)에서 호출된다.
- * 알림을 보냈으면 notified 키를, 결과 state의 awayFrom을 함께 돌려준다.
- */
-export async function handleSeatGeofenceEvent(
-  event: { eventType: Location.GeofencingEventType; region: { identifier?: string } },
-  now = Date.now(),
-): Promise<{
+type SeatGeofenceEvent = { eventType: Location.GeofencingEventType; region: { identifier?: string } };
+type SeatGeofenceEventResult = {
   session: SeatGeofenceSession;
   awayFrom: SeatAwayFrom;
   notified: SeatRegionKey | null;
-} | null> {
+} | null;
+
+/** 이벤트 처리를 한 줄로 세우는 체인. 상태를 읽고-고치고-쓰는 사이에 다른 이벤트가 끼면 덮어쓴다. */
+let eventQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * 지오펜스 이벤트 처리. 백그라운드 태스크(seatGeofenceTask.ts)에서 호출된다.
+ * 알림을 보냈으면 notified 키를, 결과 state의 awayFrom을 함께 돌려준다.
+ *
+ * Android expo-location은 한 번에 바뀐 지역마다 태스크를 따로 실행해서(도서관·학교 Enter가 동시에 옴)
+ * 그대로 두면 두 처리가 같은 상태를 읽고 서로의 결과를 덮어쓴다. 그래서 순서대로 처리한다.
+ */
+export function handleSeatGeofenceEvent(
+  event: SeatGeofenceEvent,
+  now = Date.now(),
+): Promise<SeatGeofenceEventResult> {
+  const run = eventQueue.then(() => processSeatGeofenceEvent(event, now));
+  eventQueue = run.catch(() => {});
+  return run;
+}
+
+async function processSeatGeofenceEvent(
+  event: SeatGeofenceEvent,
+  now: number,
+): Promise<SeatGeofenceEventResult> {
   const key = regionKeyOf(event.region?.identifier);
   if (!key) return null;
 
