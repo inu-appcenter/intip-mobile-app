@@ -95,6 +95,7 @@
       "@react-native-firebase/messaging",
       "expo-background-task",
       "./plugins/withDefaultNotificationChannel",
+      "./plugins/withNotificationRelayIntent",
       "./plugins/withTimetableForegroundService",
       "./plugins/withAndroidReleaseSigning",
       "./plugins/withIOSManualSigning",
