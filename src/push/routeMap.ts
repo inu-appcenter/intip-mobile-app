@@ -10,7 +10,13 @@
  */
 
 /** Server-defined notification `type` (`data.type`, always a string over FCM). */
-export type NotificationType = 'GENERAL' | 'CHAT' | 'SCHOOL_NOTICE' | 'DEPARTMENT' | 'FRIEND';
+export type NotificationType =
+  | 'GENERAL'
+  | 'CHAT'
+  | 'SCHOOL_NOTICE'
+  | 'DEPARTMENT'
+  | 'FRIEND'
+  | 'AGENT_PROACTIVE';
 
 /**
  * Given the full `data` payload (so a builder can read e.g. `targetId` /
@@ -25,6 +31,12 @@ const ROUTE_MAP: Partial<Record<NotificationType, RouteBuilder>> = {
   // destination: it opens logged-in and pre-filtered to the recipient's
   // department, and stays consistent with the web inbox (MobileAlertPage).
   DEPARTMENT: () => '/home/deptnotice',
+  // 에이전트 선톡 푸시 탭 시 포털 웹의 에이전트 호스트 페이지(/ai)로 이동해 해당 messageId로 포커스한다.
+  AGENT_PROACTIVE: (data) => {
+    const raw = data.messageId;
+    const id = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
+    return id ? `/ai?messageId=${encodeURIComponent(id)}` : '/ai';
+  },
 };
 
 /** Map a notification's `type` to a portal path via `ROUTE_MAP`, if present. */
