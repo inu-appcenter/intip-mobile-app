@@ -95,6 +95,31 @@ describe('resolveNavIntent', () => {
       });
     });
 
+    it('AGENT_PROACTIVE: routes to /ai?messageId=... when messageId is present', () => {
+      const data = {
+        type: 'AGENT_PROACTIVE',
+        messageId: '1042',
+      };
+      expect(resolveNavIntent(data)).toEqual({
+        kind: 'push',
+        path: '/ai?messageId=1042',
+        url: portalUrlFor('/ai?messageId=1042'),
+      });
+    });
+
+    it('AGENT_PROACTIVE: falls back to /ai when messageId is absent or blank', () => {
+      expect(resolveNavIntent({ type: 'AGENT_PROACTIVE' })).toEqual({
+        kind: 'push',
+        path: '/ai',
+        url: portalUrlFor('/ai'),
+      });
+      expect(resolveNavIntent({ type: 'AGENT_PROACTIVE', messageId: '   ' })).toEqual({
+        kind: 'push',
+        path: '/ai',
+        url: portalUrlFor('/ai'),
+      });
+    });
+
     it('GENERAL: portal path + query, non-main-tab -> push with query preserved', () => {
       const data = { type: 'GENERAL', path: '/councilnoticedetail?id=456', targetId: '456' };
       expect(resolveNavIntent(data)).toEqual({
