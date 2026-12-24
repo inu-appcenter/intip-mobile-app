@@ -33,7 +33,6 @@ import {
   Linking,
   Platform,
   StyleSheet,
-  ToastAndroid,
   useColorScheme,
   View,
 } from "react-native";
@@ -379,7 +378,7 @@ export default function WebViewContainer({ url, mode }: Props) {
 
   const [currentPath, setCurrentPath] = useState<string>("/");
   const canGoBackRef = useRef(false);
-  const lastBackPressRef = useRef(0);
+  const [canGoBack, setCanGoBack] = useState(false);
   const pendingNavRef = useRef<string | null>(null);
   // `onLoadEnd` does not guarantee the web app has registered its NativeToWeb
   // handlers. Wait for its explicit `bridgeReady` acknowledgement instead.
@@ -781,18 +780,9 @@ export default function WebViewContainer({ url, mode }: Props) {
         case "popScreen":
           if (router.canGoBack()) router.back();
           return;
-        case "exitPrompt": {
-          const now = Date.now();
-          if (now - lastBackPressRef.current < 2000) {
-            BackHandler.exitApp();
-            return;
-          }
-          lastBackPressRef.current = now;
-          ToastAndroid.show(
-            "뒤로 가기를 한 번 더 누르면 종료됩니다.",
-            ToastAndroid.SHORT,
-          );
-        }
+        case "exitApp":
+          BackHandler.exitApp();
+          return;
       }
     } finally {
       backInFlightRef.current = false;
@@ -802,13 +792,16 @@ export default function WebViewContainer({ url, mode }: Props) {
   useFocusEffect(
     useCallback(() => {
       if (Platform.OS !== "android") return;
+      // 루트 화면 최하단(!canGoBack)에서는 BackHandler를 가로채지 않아
+      // Android OS가 예측된 뒤로가기(홈 화면 미리보기 애니메이션)를 직접 수행하도록 위임한다.
+      if (isRoot && !canGoBack) return;
       const sub = BackHandler.addEventListener("hardwareBackPress", () => {
         // Always consume it: the real decision lands once the page answers.
         void handleSystemBack();
         return true;
       });
       return () => sub.remove();
-    }, [handleSystemBack]),
+    }, [canGoBack, handleSystemBack, isRoot]),
   );
 
   // --- Bridge: Web -> Native -------------------------------------------------
@@ -978,6 +971,7 @@ export default function WebViewContainer({ url, mode }: Props) {
   const onNavigationStateChange = useCallback(
     (nav: WebViewNavigation) => {
       canGoBackRef.current = nav.canGoBack;
+      setCanGoBack(nav.canGoBack);
       registry.updateWebView(id, { canGoBack: nav.canGoBack, url: nav.url });
     },
     [id, registry],
