@@ -19,8 +19,8 @@ export type BackAction =
   | 'webViewGoBack'
   /** Pop this sub-page off the native stack. */
   | 'popScreen'
-  /** Root, bottom of the stack: let the OS exit/background the app. */
-  | 'exitApp';
+  /** Root, bottom of the stack: "press again to exit". */
+  | 'exitPrompt';
 
 export type BackContext = {
   /**
@@ -52,5 +52,5 @@ export function resolveBackAction({
   // single loaded URL, so there the page's answer is authoritative.
   if ((handled === null || isRoot) && webViewCanGoBack) return 'webViewGoBack';
 
-  return isRoot ? 'exitApp' : 'popScreen';
+  return isRoot ? 'exitPrompt' : 'popScreen';
 }
