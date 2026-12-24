@@ -32,10 +32,10 @@ describe('resolveBackAction', () => {
       ).toBe('popScreen');
     });
 
-    it('exits at the bottom of the root stack without double-back prompt', () => {
+    it('prompts to exit at the bottom of the root stack', () => {
       expect(
         resolveBackAction({ handled: false, isRoot: true, webViewCanGoBack: false }),
-      ).toBe('exitApp');
+      ).toBe('exitPrompt');
     });
 
     it('prefers the root WebView document history over exiting the app', () => {
@@ -61,7 +61,7 @@ describe('resolveBackAction', () => {
       ).toBe('popScreen');
       expect(
         resolveBackAction({ handled: null, isRoot: true, webViewCanGoBack: false }),
-      ).toBe('exitApp');
+      ).toBe('exitPrompt');
     });
   });
 });
