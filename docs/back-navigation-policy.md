@@ -37,17 +37,17 @@ SPA 깊이는 `window.history.length` 로 알 수 없다(서브페이지 웹뷰�
 | 웹의 응답 | root | sub |
 | --- | --- | --- |
 | `handled: true` | 아무것도 안 함 | 아무것도 안 함 |
-| `handled: false` | WebView 문서 히스토리가 있으면 `goBack()`, 없으면 "한 번 더 누르면 종료" | 화면 pop |
-| 무응답(타임아웃) | WebView 히스토리가 있으면 `goBack()`, 없으면 종료 프롬프트 | 히스토리가 있으면 `goBack()`, 없으면 화면 pop |
+| `handled: false` | WebView 문서 히스토리가 있으면 `goBack()`, 없으면 OS 기본 종료/백그라운드 전환 | 화면 pop |
+| 무응답(타임아웃) | WebView 히스토리가 있으면 `goBack()`, 없으면 OS 기본 종료/백그라운드 전환 | 히스토리가 있으면 `goBack()`, 없으면 화면 pop |
 
 무응답 폴백이 위임 도입 전의 동작과 같으므로, `checkBack` 을 모르는 구버전 웹이
 올라와도 회귀하지 않는다.
 
 ## 제스처 설정
 
-- `app.json` 의 `predictiveBackGestureEnabled: false` — Android 엣지 스와이프가
-  `BackHandler` 를 거치게 한다. 켜 두면 시스템이 화면을 바로 pop 해서 하드웨어
-  버튼과 동작이 갈린다(스와이프로는 모달이 안 닫히고 화면이 닫힘).
+- `app.json` 의 `predictiveBackGestureEnabled: true` 및 `AndroidManifest.xml` 의 `android:enableOnBackInvokedCallback="true"` — 루트 화면 최하단(`!canGoBack`)에서는 `BackHandler` 를 등록하지 않아 Android 13+/14+ OS 가 예측된 뒤로가기(홈 화면 미리보기)를 직접 수행하게 한다.
+- 되돌릴 웹 히스토리가 있거나 서브페이지일 때만 `BackHandler` 를 등록해 웹 모달 닫기 / SPA 히스토리 이동 / 서브페이지 pop 을 처리한다.
+- "한 번 더 누르면 종료됩니다" 토스트는 Android OS 가이드라인에 따라 사용하지 않는다.
 - `_layout.tsx` 의 `webview` 스크린 `gestureEnabled: false` — 네이티브 스택
   제스처는 페이지에 묻지 않고 화면을 닫으므로 양 플랫폼 모두에서 끈다.
 - `WebViewContainer` 의 `backGestureGuard`(엣지 밴드 Pan 가드)는 그대로 둔다.
