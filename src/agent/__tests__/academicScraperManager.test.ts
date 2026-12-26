@@ -4,11 +4,15 @@ import { act, render } from '@testing-library/react-native';
 import { AcademicScraperManager, AcademicScraperWebView } from '../AcademicScraperWebView';
 
 let webViewProps: any = null;
+const mockMount = jest.fn();
 
 jest.mock('react-native-webview', () => {
   const ReactActual = jest.requireActual<typeof import('react')>('react');
   return {
     WebView: ReactActual.forwardRef((props: any, _ref: any) => {
+      ReactActual.useEffect(() => {
+        mockMount();
+      }, []);
       webViewProps = props;
       return null;
     }),
@@ -100,6 +104,24 @@ describe('AcademicScraperManager 요청 대체/마운트 대기', () => {
     });
     expect(secondState).toBe('rejected:포털 ERP 정보 조회 시간 초과 (35초)');
 
+    view.unmount();
+  });
+
+  it('앞 작업이 끝나자마자 시작한 작업도 웹뷰를 새로 열어 로그인 페이지로 이동한다', async () => {
+    const view = render(React.createElement(AcademicScraperWebView));
+    let first: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      first = AcademicScraperManager.executeErpAction({ creds, actionId: 'FIRST' }).catch(() => {
+        AcademicScraperManager.executeErpAction({ creds, actionId: 'NEXT' }).catch(() => {});
+      });
+    });
+    mockMount.mockClear();
+    await act(async () => {
+      webViewProps.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ERROR', message: 'x' }) } });
+      await first;
+    });
+    expect(mockMount).toHaveBeenCalledTimes(1);
+    expect(webViewProps.source).toEqual({ uri: expect.stringContaining('portal.inu.ac.kr') });
     view.unmount();
   });
 });

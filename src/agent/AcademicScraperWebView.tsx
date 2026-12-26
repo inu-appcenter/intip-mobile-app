@@ -207,6 +207,9 @@ export const AcademicScraperWebView: React.FC = () => {
   const webViewRef = useRef<WebView>(null);
   // `null` = idle; see `IDLE_SOURCE`.
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  // 작업마다 웹뷰를 새로 만든다. 앞 작업이 끝나자마자 다음 작업이 오면 주소의
+  // null → 로그인 URL 변경이 한 번에 합쳐져, 같은 주소로 보고 이동하지 않는다.
+  const [runId, setRunId] = useState(0);
   const credsRef = useRef<PortalCredentials | null>(null);
   const optionsRef = useRef<ErpActionOptions | null>(null);
   const stepRef = useRef<'IDLE' | 'LOGIN' | 'ERP_REDIRECT' | 'ERP_QUERY' | 'FRESHMAN_LOGIN'>('IDLE');
@@ -260,6 +263,7 @@ export const AcademicScraperWebView: React.FC = () => {
       credsRef.current = options.creds;
       optionsRef.current = options;
       loginScriptInjectedRef.current = false;
+      setRunId((id) => id + 1);
       if (options.actionId === FRESHMAN_AUTH_ACTION_ID) {
         // 수험번호/성명/생년월일은 로그에 남기지 않는다.
         stepRef.current = 'FRESHMAN_LOGIN';
@@ -791,6 +795,7 @@ export const AcademicScraperWebView: React.FC = () => {
       <WebView
         ref={webViewRef}
         injectedJavaScriptBeforeContentLoaded={SESSION_CAPTURE}
+        key={runId}
         source={targetUrl ? { uri: targetUrl } : IDLE_SOURCE}
         style={styles.hiddenWebView}
         javaScriptEnabled={true}
