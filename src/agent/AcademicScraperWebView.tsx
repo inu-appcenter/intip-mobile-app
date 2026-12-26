@@ -13,6 +13,18 @@ import {
   isPortalLoginUrl,
   parseFreshmanAuthMessage,
 } from './freshmanAuth';
+import {
+  SPACE_ACTION_PREFIX,
+  SPACE_HOST,
+  SPACE_SSO_SCRIPT,
+  buildSpaceFetchScript,
+  isSpaceDocument,
+  isSpaceSessionMissing,
+  redactUrl,
+  SpaceError,
+  SpaceNpeError,
+  type SpaceFetchPage,
+} from './spaceReservation';
 
 const PORTAL_LOGIN_URL = 'https://portal.inu.ac.kr:444/enview/user/login.face';
 const ERP_SSO_URL = 'http://erp.inu.ac.kr:8881/com/SsoCtr/initPageWork.do?loginGbn=sso';
@@ -27,6 +39,7 @@ const MIN_SCRAPER_VIEW_SIZE = 1;
 const ALLOWED_SCRAPER_HOSTS = new Set([
   'portal.inu.ac.kr',
   'erp.inu.ac.kr',
+  SPACE_HOST,
 ]);
 /**
  * The idle (nothing-to-scrape) source.
@@ -59,6 +72,8 @@ const SESSION_CAPTURE = `
 export interface ErpActionOptions {
   creds: PortalCredentials;
   actionId?: string;
+  /** 공간관리시스템 세션이 열린 뒤 실행할 작업. 결과는 JSON 문자열로 돌려준다. */
+  spaceTask?: (fetchPage: SpaceFetchPage) => Promise<unknown>;
   target?: {
     url?: string;
     downloadUrl?: string;
@@ -69,6 +84,13 @@ export interface ErpActionOptions {
     body?: any;
   };
 }
+
+const isSpaceAction = (options: ErpActionOptions | null) =>
+  Boolean(options?.actionId?.startsWith(SPACE_ACTION_PREFIX));
+
+/** 로그인 후 도착하는 포털 메인 문서 */
+const isPortalMainUrl = (url: string) =>
+  url.includes('/enview/portal/') || url.includes('/main/main.face') || url.includes('portal.face');
 
 type ScrapeResolver = {
   resolve: (data: string) => void;
@@ -207,15 +229,21 @@ export const AcademicScraperWebView: React.FC = () => {
   const webViewRef = useRef<WebView>(null);
   // `null` = idle; see `IDLE_SOURCE`.
   const [targetUrl, setTargetUrl] = useState<string | null>(null);
+  // 작업마다 웹뷰를 새로 만든다. 앞 작업이 끝나자마자 다음 작업이 오면 주소의
+  // null → 로그인 URL 변경이 한 번에 합쳐져, 같은 주소로 보고 이동하지 않는다.
+  const [runId, setRunId] = useState(0);
   const credsRef = useRef<PortalCredentials | null>(null);
   const optionsRef = useRef<ErpActionOptions | null>(null);
-  const stepRef = useRef<'IDLE' | 'LOGIN' | 'ERP_REDIRECT' | 'ERP_QUERY' | 'FRESHMAN_LOGIN'>('IDLE');
+  const stepRef = useRef<'IDLE' | 'LOGIN' | 'ERP_REDIRECT' | 'ERP_QUERY' | 'FRESHMAN_LOGIN' | 'SPACE_REDIRECT' | 'SPACE_QUERY'>('IDLE');
   // The login page is the only page the login script belongs on, but `onLoadEnd`
   // also fires for the post-login portal main page while the step is still
   // `LOGIN` (the step only advances on the `PORTAL_READY` message). Without
   // this the script was injected a second time there, hunting for id/pw inputs
   // that no longer exist.
   const loginScriptInjectedRef = useRef(false);
+
+  const spacePageRef = useRef<{ id: number; resolve: (html: string) => void; reject: (err: Error) => void } | null>(null);
+  const spacePageSeqRef = useRef(0);
 
   const finishScrapeSuccess = useCallback((result: string) => {
     if (activeTimeoutTimer) {
@@ -260,6 +288,7 @@ export const AcademicScraperWebView: React.FC = () => {
       credsRef.current = options.creds;
       optionsRef.current = options;
       loginScriptInjectedRef.current = false;
+      setRunId((id) => id + 1);
       if (options.actionId === FRESHMAN_AUTH_ACTION_ID) {
         // 수험번호/성명/생년월일은 로그에 남기지 않는다.
         stepRef.current = 'FRESHMAN_LOGIN';
@@ -312,6 +341,11 @@ export const AcademicScraperWebView: React.FC = () => {
       if (msg.type === 'PORTAL_READY') {
         if (stepRef.current !== 'LOGIN' || !credsRef.current) return;
         if (typeof msg.studentId === 'string' && msg.studentId) credsRef.current = {...credsRef.current, studentId: msg.studentId};
+        if (isSpaceAction(optionsRef.current)) {
+          stepRef.current = 'SPACE_REDIRECT';
+          webViewRef.current?.injectJavaScript(SPACE_SSO_SCRIPT);
+          return;
+        }
         stepRef.current = 'ERP_REDIRECT';
         setTargetUrl(ERP_SSO_URL);
       } else if (msg.type === 'FRESHMAN_AUTH_SUCCESS' || msg.type === 'FRESHMAN_AUTH_FAIL') {
@@ -337,6 +371,15 @@ export const AcademicScraperWebView: React.FC = () => {
       } else if (msg.type === 'ACADEMIC_RESULT') {
         console.log('[AcademicScraper] Academic data successfully extracted, length:', msg.data?.length);
         finishScrapeSuccess(msg.data);
+      } else if (msg.type === 'SPACE_RESULT') {
+        if (stepRef.current !== 'SPACE_QUERY') return;
+        const pending = spacePageRef.current;
+        if (!pending || pending.id !== msg.id) return;
+        spacePageRef.current = null;
+        const html = String(msg.data ?? '');
+        if (msg.error) pending.reject(new Error(String(msg.error)));
+        else if (isSpaceSessionMissing(html)) pending.reject(new SpaceNpeError('공간관리시스템 로그인 세션을 확인하지 못했습니다.'));
+        else pending.resolve(html);
       } else if (msg.type === 'ERROR') {
         console.warn('[AcademicScraper] Scraper execution error:', msg.message);
         finishScrapeError(new Error(msg.message || 'ERP 조회 중 오류 발생'));
@@ -361,9 +404,37 @@ export const AcademicScraperWebView: React.FC = () => {
       return false;
     }
 
-    console.warn('[AcademicScraper] Blocked navigation to unauthorized host:', target);
+    console.warn('[AcademicScraper] Blocked navigation to unauthorized host:', redactUrl(target));
     return false;
   }, []);
+
+  const runSpaceTask = useCallback(() => {
+    const options = optionsRef.current;
+    if (!options?.spaceTask) {
+      finishScrapeError(new SpaceError('INVALID_REQUEST', '공간관리시스템 작업이 없습니다.'));
+      return;
+    }
+    // 시간 초과나 다른 요청으로 대체되면 이 작업의 결과가 새 요청을 끝내지 않게 한다.
+    const isCurrent = () => optionsRef.current === options;
+    const fetchPage: SpaceFetchPage = (request) =>
+      new Promise((resolve, reject) => {
+        if (!isCurrent()) {
+          reject(new Error('공간관리시스템 작업이 중단되었습니다.'));
+          return;
+        }
+        const id = ++spacePageSeqRef.current;
+        spacePageRef.current = { id, resolve, reject };
+        webViewRef.current?.injectJavaScript(buildSpaceFetchScript(id, request));
+      });
+    options.spaceTask(fetchPage).then(
+      (result) => {
+        if (isCurrent()) finishScrapeSuccess(JSON.stringify(result));
+      },
+      (error: Error) => {
+        if (isCurrent()) finishScrapeError(error);
+      }
+    );
+  }, [finishScrapeError, finishScrapeSuccess]);
 
   const handleLoadEnd = useCallback((syntheticEvent?: any) => {
     if (stepRef.current === 'IDLE' || !credsRef.current) return;
@@ -391,6 +462,18 @@ export const AcademicScraperWebView: React.FC = () => {
       return;
     }
 
+    if (stepRef.current === 'SPACE_REDIRECT') {
+      const currentUrl = syntheticEvent?.nativeEvent?.url || '';
+      if (isSpaceDocument(currentUrl)) {
+        stepRef.current = 'SPACE_QUERY';
+        runSpaceTask();
+      } else if (isPortalMainUrl(currentUrl)) {
+        // 포털 메인이 다시 로드되면 앞서 넣은 스크립트가 사라진다. 스크립트는 문서당 한 번만 동작한다.
+        webViewRef.current?.injectJavaScript(SPACE_SSO_SCRIPT);
+      }
+      return;
+    }
+
     if (stepRef.current === 'LOGIN') {
       const currentUrl = syntheticEvent?.nativeEvent?.url || targetUrl || '';
       // 포털 로그인 페이지(portal.inu.ac.kr ... login.face)일 때만 계정 입력 스크립트 실행
@@ -401,7 +484,7 @@ export const AcademicScraperWebView: React.FC = () => {
       if (loginScriptInjectedRef.current) return;
       loginScriptInjectedRef.current = true;
       const { studentId, password } = credsRef.current;
-      console.log('[AcademicScraper] Injecting login script at:', currentUrl);
+      console.log('[AcademicScraper] Injecting login script at:', redactUrl(currentUrl));
 
       const loginScript = `
         (function() {
@@ -438,22 +521,18 @@ export const AcademicScraperWebView: React.FC = () => {
       `;
       webViewRef.current?.injectJavaScript(loginScript);
     }
-  }, [targetUrl, finishScrapeError]);
+  }, [targetUrl, finishScrapeError, runSpaceTask]);
 
   const handleNavigationStateChange = useCallback((navState: { url: string; loading: boolean }) => {
     const { url, loading } = navState;
     if (stepRef.current === 'IDLE') return;
 
-    console.log('[AcademicScraper] Nav state change:', url, 'loading:', loading);
+    console.log('[AcademicScraper] Nav state change:', redactUrl(url), 'loading:', loading);
 
     // 1단계 -> 2단계: 포털 로그인 후 메인 또는 enpass 리다이렉트 완료 감지
     if (stepRef.current === 'LOGIN') {
-      if (
-        url.includes('/enview/portal/') ||
-        url.includes('/main/main.face') ||
-        url.includes('portal.face')
-      ) {
-        if (!loading) console.log('[AcademicScraper] Portal login succeeded. Navigating to ERP SSO...');
+      if (isPortalMainUrl(url)) {
+        if (!loading) console.log('[AcademicScraper] Portal login succeeded. Continuing to target SSO...');
         if (!loading) webViewRef.current?.injectJavaScript(`window.ReactNativeWebView.postMessage(JSON.stringify({type:'PORTAL_READY', studentId: window.temp_user_id || ''})); true;`);
       }
     }
@@ -791,6 +870,7 @@ export const AcademicScraperWebView: React.FC = () => {
       <WebView
         ref={webViewRef}
         injectedJavaScriptBeforeContentLoaded={SESSION_CAPTURE}
+        key={runId}
         source={targetUrl ? { uri: targetUrl } : IDLE_SOURCE}
         style={styles.hiddenWebView}
         javaScriptEnabled={true}
