@@ -42,7 +42,7 @@ export const LmsOngoingService = {
   async renderUrgentDeadline(item: LmsUrgentItem): Promise<void> {
     const now = Date.now();
     if (item.dueTime <= now) {
-      await this.cancel(item.id);
+      await this.cancel();
       return;
     }
 
@@ -87,18 +87,8 @@ export const LmsOngoingService = {
     }
   },
 
-  async cancel(itemId?: string | number): Promise<void> {
+  async cancel(): Promise<void> {
     try {
-      if (itemId !== undefined) {
-        await notifee.cancelNotification(`${LMS_DEADLINE_NOTIFICATION_ID}_${itemId}`).catch(() => {});
-      } else {
-        const displayed = await notifee.getDisplayedNotifications?.().catch(() => []) ?? [];
-        for (const n of displayed) {
-          if (n.id?.startsWith(`${LMS_DEADLINE_NOTIFICATION_ID}_`)) {
-            await notifee.cancelNotification(n.id).catch(() => {});
-          }
-        }
-      }
       await notifee.cancelNotification(LMS_DEADLINE_NOTIFICATION_ID).catch(() => {});
       await notifee.cancelNotification('lms_deadline_ongoing').catch(() => {});
     } catch (e) {
