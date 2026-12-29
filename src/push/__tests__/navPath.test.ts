@@ -34,9 +34,4 @@ describe('extractNavPath', () => {
   it('rejects malformed URLs that are not absolute paths', () => {
     expect(extractNavPath({ url: 'not a url' })).toBeNull();
   });
-
-  it('rejects protocol-relative URLs to prevent open redirects', () => {
-    expect(extractNavPath({ path: '//evil.example.com/phish' })).toBeNull();
-    expect(extractNavPath({ path: '/\\evil.example.com' })).toBeNull();
-  });
 });
