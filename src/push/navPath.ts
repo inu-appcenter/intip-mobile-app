@@ -16,7 +16,7 @@ export function extractCandidate(data?: Record<string, unknown>): string | null 
 export function extractNavPath(data?: Record<string, unknown>): string | null {
   const candidate = extractCandidate(data);
   if (!candidate) return null;
-  if (candidate.startsWith('/')) return candidate;
+  if (candidate.startsWith('/') && !candidate.startsWith('//') && !candidate.startsWith('/\\')) return candidate;
   try {
     const u = new URL(candidate);
     if (u.host === PORTAL_HOST) return u.pathname + u.search;
