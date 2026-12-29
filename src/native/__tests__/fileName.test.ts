@@ -1,5 +1,5 @@
 import { describe, it, expect } from '@jest/globals';
-import { fileNameFromUrl } from '../fileName';
+import { fileNameFromUrl, sanitizeFileName } from '../fileName';
 
 describe('fileNameFromUrl', () => {
   it('takes the last path segment', () => {
@@ -25,5 +25,13 @@ describe('fileNameFromUrl', () => {
 
   it('falls back for malformed URLs', () => {
     expect(fileNameFromUrl('not a url')).toBe('download');
+  });
+});
+
+describe('sanitizeFileName', () => {
+  it('strips directory traversal and path separators', () => {
+    expect(sanitizeFileName('../../secret.pdf')).toBe('secret.pdf');
+    expect(sanitizeFileName('folder\\sub\\report.pdf')).toBe('report.pdf');
+    expect(sanitizeFileName('..')).toBe('download');
   });
 });

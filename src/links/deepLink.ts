@@ -76,7 +76,7 @@ export function resolveDeepLink(url: string): NavIntent | null {
   if (widgetPath !== null) return intentForPortalPath(widgetPath);
 
   // Bare paths (`/home/...`, `/services/...`), as an Ongoing-activity tap sends.
-  if (url.startsWith('/')) {
+  if (url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\')) {
     return intentForPortalPath(url);
   }
 
