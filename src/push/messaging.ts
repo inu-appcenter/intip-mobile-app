@@ -15,10 +15,17 @@
 import { Platform } from 'react-native';
 import messaging from '@react-native-firebase/messaging';
 import notifee, {
-  AndroidGroupAlertBehavior,
   AndroidImportance,
   EventType,
 } from '@notifee/react-native';
+import {
+  CHAT_CHANNEL_ID,
+  CHAT_MUTED_CHANNEL_ID,
+  CHAT_ROOMS_GROUP_ID,
+  CHAT_ROOMS_SUMMARY_ID,
+  LEGACY_CHAT_MUTED_CHANNEL_ID,
+  displayChatNotification,
+} from './chatNotification';
 import { ensureAndroidPostNotifications } from '../native/permissions';
 import { resolveNavIntent, type NavIntent } from './navIntent';
 import {
@@ -57,15 +64,6 @@ import { PUSH_REFRESH_MIN_INTERVAL_MS } from '../widgets/refreshIntervals';
 export type { NavIntent };
 
 const ANDROID_CHANNEL_ID = 'default';
-/**
- * Chat channels. The server used to name these in the FCM `notification`
- * block and let the OS render the banner; chat messages are now sent to
- * Android as data-only (the only way our grouping code gets to run while
- * backgrounded), so the channel is picked here instead — from `data.muted` —
- * and both channels have to actually exist on the device.
- */
-const CHAT_CHANNEL_ID = 'chat_channel_default';
-const CHAT_MUTED_CHANNEL_ID = 'chat_channel_muted';
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -88,9 +86,12 @@ async function ensureAndroidChannels(): Promise<void> {
     id: CHAT_MUTED_CHANNEL_ID,
     name: '채팅 (무음)',
     // LOW: still lands in the tray, but no sound, vibration or heads-up —
-    // what "이 채팅방 알림 끄기" means for a per-room mute.
+    // what "무음 알림" means for quiet chat notifications.
     importance: AndroidImportance.LOW,
+    vibration: false,
+    lights: false,
   });
+  await notifee.deleteChannel(LEGACY_CHAT_MUTED_CHANNEL_ID).catch(() => {});
   await notifee.createChannel({
     id: 'silent_background_trigger',
     name: '시스템 백그라운드 동기화',
@@ -258,35 +259,20 @@ async function handleDisplayNotification(remoteMessage: any): Promise<void> {
   }
 
   const chatRoomId = chatRoomIdOf(data);
-  // Per-room mute: the server sends chat as data-only on Android, so the
-  // quiet-vs-noisy choice it used to make by naming a channel arrives here.
-  const muted = data?.muted === 'true';
-  const channelId = chatRoomId
-    ? muted
-      ? CHAT_MUTED_CHANNEL_ID
-      : CHAT_CHANNEL_ID
-    : ANDROID_CHANNEL_ID;
+  if (chatRoomId) {
+    await displayChatNotification(remoteMessage, chatRoomId);
+    return;
+  }
 
   // "새 메시지" only makes sense for chat; a titleless notice/general push used
   // to inherit it and read as a phantom message.
   const title =
     remoteMessage.notification?.title ||
-    data?.chatRoomName ||
     data?.title ||
-    (chatRoomId ? '새 메시지' : '알림');
-  const body = remoteMessage.notification?.body || data?.messageText || data?.body || '';
+    '알림';
+  const body = remoteMessage.notification?.body || data?.body || '';
 
   const notificationId = remoteMessage.messageId || String(Date.now());
-
-  // Android shows a one-child group as the bare child and keeps the summary
-  // hidden, so a summary posted for the first message of a room is invisible
-  // until the user swipes that child away — at which point it pops out as an
-  // empty "새 메시지" they have to dismiss a second time. Post the summary only
-  // once a *second* notification actually needs collapsing.
-  const siblingIds =
-    Platform.OS === 'android' && chatRoomId
-      ? (await displayedChatGroup(chatRoomId)).childIds.filter((id) => id !== notificationId)
-      : [];
 
   await notifee.displayNotification({
     // Mirror the FCM messageId as notifee's own id so a later
@@ -299,39 +285,14 @@ async function handleDisplayNotification(remoteMessage: any): Promise<void> {
     body,
     data: remoteMessage.data,
     android: {
-      channelId,
+      channelId: ANDROID_CHANNEL_ID,
       pressAction: { id: 'default' },
-      ...(muted ? {} : { sound: 'default' }),
-      ...(chatRoomId ? { groupId: chatRoomId } : {}),
+      sound: 'default',
     },
     ios: {
-      ...(muted ? {} : { sound: 'default' }),
-      ...(chatRoomId ? { threadId: chatRoomId } : {}),
+      sound: 'default',
     },
   });
-
-  if (Platform.OS === 'android' && chatRoomId && siblingIds.length > 0) {
-    await notifee.displayNotification({
-      // Stable per room so the tray keeps exactly one summary, and prefixed so
-      // the tap-dedupe ring lets a repeat tap on it through (pendingIntent.ts).
-      id: `${GROUP_SUMMARY_ID_PREFIX}${chatRoomId}`,
-      title,
-      body: '새로운 메시지가 있습니다.',
-      // The summary is what the user actually taps once the room's messages
-      // collapse, so it needs the same routing payload as its children —
-      // without it `resolveNavIntent` gets `undefined` and the tap goes nowhere.
-      data: remoteMessage.data,
-      android: {
-        channelId,
-        groupId: chatRoomId,
-        groupSummary: true,
-        // Children already alert; without this the summary alerts too and one
-        // message buzzes twice.
-        groupAlertBehavior: AndroidGroupAlertBehavior.CHILDREN,
-        pressAction: { id: 'default' },
-      },
-    });
-  }
 }
 
 /**
@@ -357,9 +318,13 @@ async function pruneOrphanSummaries(): Promise<void> {
       const room = chatRoomIdOf(notification.data);
       if (room) roomsWithChildren.add(room);
     }
-    const orphans = summaryIds.filter(
-      (id) => !roomsWithChildren.has(id.slice(GROUP_SUMMARY_ID_PREFIX.length))
-    );
+    const orphans = summaryIds.filter((id) => {
+      const key = id.slice(GROUP_SUMMARY_ID_PREFIX.length);
+      if (key === CHAT_ROOMS_GROUP_ID) {
+        return roomsWithChildren.size === 0;
+      }
+      return !roomsWithChildren.has(key);
+    });
     if (orphans.length > 0) await notifee.cancelDisplayedNotifications(orphans);
   } catch (err) {
     console.warn('[fcm] failed to prune orphan group summaries', err);
@@ -391,34 +356,48 @@ async function clearChatGroup(data?: Record<string, unknown>): Promise<void> {
   const chatRoomId = chatRoomIdOf(data);
   if (!chatRoomId) return;
   try {
+    const displayed = await notifee.getDisplayedNotifications();
     const { childIds, summaryIds } = await displayedChatGroup(chatRoomId);
-    const ids = [...childIds, ...summaryIds];
-    if (ids.length > 0) await notifee.cancelDisplayedNotifications(ids);
+    const idsToCancel = new Set([...childIds, ...summaryIds]);
+    const hasOtherRooms = displayed.some((d) => {
+      if (!d.id || d.id.startsWith(GROUP_SUMMARY_ID_PREFIX)) return false;
+      const room = chatRoomIdOf(d.notification.data);
+      return room !== null && room !== chatRoomId;
+    });
+    if (!hasOtherRooms && displayed.some((d) => d.id === CHAT_ROOMS_SUMMARY_ID)) {
+      idsToCancel.add(CHAT_ROOMS_SUMMARY_ID);
+    }
+    if (idsToCancel.size > 0) {
+      await notifee.cancelDisplayedNotifications([...idsToCancel]);
+    }
   } catch (err) {
     console.warn('[fcm] failed to clear chat notification group', err);
   }
 }
 
 /**
- * Drop a room's group summary once the user has swiped away its last child.
- *
- * Android hides the summary while a group has only one child (it shows that
- * child directly), so dismissing what looks like "the notification" leaves the
- * summary behind — and it then becomes visible on its own, stuck in the tray as
- * "새로운 메시지가 있습니다." until the next push. The system only auto-cancels
- * summaries it owns, not ones an app posted by hand, so we do it here.
- *
- * Only the summary is cancelled, and only when no children are left: swiping
- * one message away while others are still unread must not clear the rest.
+ * Drop a room's legacy group summary or the shared multi-room summary once no
+ * chat room children remain in the tray.
  */
 async function pruneChatGroupSummary(data?: Record<string, unknown>): Promise<void> {
   if (Platform.OS !== 'android') return;
   const chatRoomId = chatRoomIdOf(data);
   if (!chatRoomId) return;
   try {
+    const displayed = await notifee.getDisplayedNotifications();
     const { childIds, summaryIds } = await displayedChatGroup(chatRoomId);
+    const idsToCancel = new Set<string>();
     if (childIds.length === 0 && summaryIds.length > 0) {
-      await notifee.cancelDisplayedNotifications(summaryIds);
+      for (const sid of summaryIds) idsToCancel.add(sid);
+    }
+    const anyRoomLeft = displayed.some(
+      (d) => d.id && !d.id.startsWith(GROUP_SUMMARY_ID_PREFIX) && chatRoomIdOf(d.notification.data) !== null
+    );
+    if (!anyRoomLeft && displayed.some((d) => d.id === CHAT_ROOMS_SUMMARY_ID)) {
+      idsToCancel.add(CHAT_ROOMS_SUMMARY_ID);
+    }
+    if (idsToCancel.size > 0) {
+      await notifee.cancelDisplayedNotifications([...idsToCancel]);
     }
   } catch (err) {
     console.warn('[fcm] failed to prune chat group summary', err);
