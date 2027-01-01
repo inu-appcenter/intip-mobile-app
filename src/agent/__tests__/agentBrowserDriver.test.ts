@@ -29,6 +29,10 @@ jest.mock('../scrapeCache', () => ({ ScrapeCache: {} }));
 jest.mock('../../reminders/deadlineReminderScheduler', () => ({ DeadlineReminderScheduler: {} }));
 jest.mock('../../library/libraryOngoingService', () => ({ LibraryOngoingService: {} }));
 jest.mock('../../lms/lmsOngoingService', () => ({ LmsOngoingService: {} }));
+jest.mock('../../native/permissions', () => ({
+  getOsNotificationPermissionStatus: jest.fn(),
+  openOsNotificationSettings: jest.fn(),
+}));
 jest.mock('react-native-webview', () => {
   const ReactActual = jest.requireActual<typeof import('react')>('react');
   return {
