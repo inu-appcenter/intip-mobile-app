@@ -3,7 +3,7 @@
 > 작성: 2026-09-16 / 발단: 팀 채팅 스레드("카톡처럼 무음 알림 설정 시 소리·진동·팝업
 > 없이 알림센터에만 쌓이게", "지금은 알림 아예 끄기 아니면 완전 켜기밖에 없다")
 >
-> 이 문서는 **구현이 아니라 현황 정리 + 이슈 목록**이다. 코드 변경은 없다.
+> **구현 갱신(2027-01-02)**: 3단계 알림 모드(`NORMAL`/`SILENT`/`OFF`), iOS `interruption-level: passive` + `apns-priority: 5` + `aps.badge`, Android `chat_channel_muted_v2`(LOW, 무진동), Android `MessagingStyle` 방당 1카드 + 최근 10개 누적 + `subtitle` 개수 표시, 포그라운드 iOS `banner: false` 적용 완료. 아래는 초기 현황 기록.
 
 ## 0. 세 줄 요약
 

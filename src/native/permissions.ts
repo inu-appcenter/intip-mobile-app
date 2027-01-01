@@ -19,7 +19,8 @@
  * Notifications: Android 13+ (API 33) requires an explicit POST_NOTIFICATIONS
  * runtime grant; older Android grants it implicitly.
  */
-import { Platform } from 'react-native';
+import { Linking, Platform } from 'react-native';
+import notifee, { AuthorizationStatus } from '@notifee/react-native';
 import {
   check,
   request,
@@ -68,4 +69,40 @@ export async function ensureAndroidPostNotifications(): Promise<boolean> {
   if (typeof Platform.Version === 'number' && Platform.Version < 33) return true;
   const { status } = await requestNotifications(['alert', 'badge', 'sound']);
   return status === RESULTS.GRANTED || status === RESULTS.LIMITED;
+}
+
+export interface OsNotificationPermissionStatus {
+  granted: boolean;
+  status: 'granted' | 'denied' | 'not_determined';
+  platform: string;
+}
+
+/**
+ * 팝업을 띄우지 않고 현재 OS 알림 권한 상태만 조회한다.
+ */
+export async function getOsNotificationPermissionStatus(): Promise<OsNotificationPermissionStatus> {
+  try {
+    const settings = await notifee.getNotificationSettings();
+    const auth = settings.authorizationStatus;
+    if (auth === AuthorizationStatus.AUTHORIZED || auth === AuthorizationStatus.PROVISIONAL) {
+      return { granted: true, status: 'granted', platform: Platform.OS };
+    }
+    if (auth === AuthorizationStatus.NOT_DETERMINED) {
+      return { granted: false, status: 'not_determined', platform: Platform.OS };
+    }
+    return { granted: false, status: 'denied', platform: Platform.OS };
+  } catch {
+    return { granted: true, status: 'granted', platform: Platform.OS };
+  }
+}
+
+/**
+ * OS 앱 알림 설정 화면을 연다.
+ */
+export async function openOsNotificationSettings(): Promise<void> {
+  if (Platform.OS === 'android') {
+    await notifee.openNotificationSettings();
+  } else {
+    await Linking.openSettings();
+  }
 }

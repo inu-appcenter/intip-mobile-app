@@ -6,6 +6,10 @@
  */
 import { beforeEach, expect, it, jest } from '@jest/globals';
 import { GROUP_SUMMARY_ID_PREFIX } from '../pendingIntent';
+import {
+  CHAT_ROOMS_SUMMARY_ID,
+  chatRoomNotificationId,
+} from '../chatNotification';
 
 // `StyleSheet` is here only because the module graph now reaches the hidden
 // scraper WebView (messaging -> localWatchManager -> agentActionExecutor), and
@@ -22,8 +26,13 @@ const mockOnBackgroundEvent = jest.fn();
 
 jest.mock('@notifee/react-native', () => ({
   __esModule: true,
+  AndroidGroupAlertBehavior: { CHILDREN: 1 },
+  AndroidImportance: { HIGH: 4, LOW: 2, MIN: 1 },
+  AndroidStyle: { MESSAGING: 3 },
+  EventType: { PRESS: 1, DISMISSED: 0 },
   default: {
     createChannel: jest.fn(async () => {}),
+    deleteChannel: jest.fn(async () => {}),
     displayNotification: mockDisplay,
     getDisplayedNotifications: jest.fn(async () => mockDisplayed),
     cancelDisplayedNotifications: mockCancel,
@@ -32,9 +41,6 @@ jest.mock('@notifee/react-native', () => ({
     getInitialNotification: jest.fn(async () => null),
     registerForegroundService: jest.fn(),
   },
-  AndroidGroupAlertBehavior: { CHILDREN: 1 },
-  AndroidImportance: { HIGH: 4, LOW: 2 },
-  EventType: { PRESS: 1, DISMISSED: 0 },
 }));
 
 jest.mock('@react-native-firebase/messaging', () => {
@@ -133,18 +139,29 @@ async function receive(messageId: string): Promise<void> {
 const displayedIds = () =>
   mockDisplay.mock.calls.map(([n]) => (n as { id: string }).id);
 
-it("posts no summary for a room's first message", async () => {
+it('updates a single room notification id for consecutive messages in the same room', async () => {
   await receive('msg-1');
-  expect(displayedIds()).toEqual(['msg-1']);
-});
+  expect(displayedIds()).toEqual([chatRoomNotificationId(ROOM)]);
 
-it('posts the summary once a second message needs collapsing', async () => {
-  mockDisplayed.push({ id: 'msg-1', notification: { data } });
+  mockDisplay.mockClear();
+  mockDisplayed.push({
+    id: chatRoomNotificationId(ROOM),
+    notification: { data },
+  });
   await receive('msg-2');
-  expect(displayedIds()).toEqual(['msg-2', summaryId]);
+  expect(displayedIds()).toEqual([chatRoomNotificationId(ROOM)]);
 });
 
-it('sweeps a summary left over from an earlier build', async () => {
+it('posts the shared chat_rooms summary once a second chat room has an unread notification', async () => {
+  mockDisplayed.push({
+    id: chatRoomNotificationId('99'),
+    notification: { data: { type: 'CHAT', chatRoomId: '99', chatRoomName: '다른방', messageText: '하이' } },
+  });
+  await receive('msg-2');
+  expect(displayedIds()).toEqual([chatRoomNotificationId(ROOM), CHAT_ROOMS_SUMMARY_ID]);
+});
+
+it('sweeps a legacy per-room summary left over from an earlier build', async () => {
   mockDisplayed.push({ id: summaryId, notification: { data } });
   await receive('msg-9');
   expect(mockCancel).toHaveBeenCalledWith([summaryId]);

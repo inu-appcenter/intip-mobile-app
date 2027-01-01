@@ -15,6 +15,10 @@ import { AcademicScraperManager } from './AcademicScraperWebView';
 import { FRESHMAN_AUTH_ACTION_ID, freshmanAuthRequestSchema } from './freshmanAuth';
 import { ScrapeCache } from './scrapeCache';
 import { DeadlineReminderScheduler } from '../reminders/deadlineReminderScheduler';
+import {
+  getOsNotificationPermissionStatus,
+  openOsNotificationSettings,
+} from '../native/permissions';
 
 export interface AgentBridgeResponse {
   type: string;
@@ -389,6 +393,37 @@ export async function handleAgentBridgeMessage(
         sendWrappedResponse({ type: 'openExactAlarmSettingsResult', success: true });
       } catch (err: any) {
         sendWrappedResponse({ type: 'openExactAlarmSettingsResult', success: false, errorMessage: err?.message });
+      }
+      return true;
+    }
+
+    case 'getOsNotificationPermission': {
+      try {
+        sendWrappedResponse({
+          type: 'getOsNotificationPermissionResult',
+          success: true,
+          data: await getOsNotificationPermissionStatus(),
+        });
+      } catch (err: any) {
+        sendWrappedResponse({
+          type: 'getOsNotificationPermissionResult',
+          success: false,
+          errorMessage: err?.message,
+        });
+      }
+      return true;
+    }
+
+    case 'openOsNotificationSettings': {
+      try {
+        await openOsNotificationSettings();
+        sendWrappedResponse({ type: 'openOsNotificationSettingsResult', success: true });
+      } catch (err: any) {
+        sendWrappedResponse({
+          type: 'openOsNotificationSettingsResult',
+          success: false,
+          errorMessage: err?.message,
+        });
       }
       return true;
     }

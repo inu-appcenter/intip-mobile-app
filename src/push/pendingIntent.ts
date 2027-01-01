@@ -31,6 +31,13 @@ const DEDUPE_RING_SIZE = 8;
  */
 export const GROUP_SUMMARY_ID_PREFIX = 'summary:';
 
+/**
+ * Id prefix for per-room Android MessagingStyle chat notifications.
+ * Like summaries, a room's notification reuses one stable id so repeat taps
+ * after new messages must bypass the dedupe ring buffer.
+ */
+export const CHAT_ROOM_NOTIFICATION_ID_PREFIX = 'chat_room_';
+
 let pending: NavIntent | null = null;
 let subscriber: ((intent: NavIntent) => void) | null = null;
 const seenIds: string[] = [];
@@ -49,7 +56,12 @@ export function isDuplicate(id: string | null | undefined): boolean {
   // not the two-paths-one-tap race this ring buffer exists to collapse —
   // without this exemption the second tap on a room's summary would be
   // swallowed forever.
-  if (id.startsWith(GROUP_SUMMARY_ID_PREFIX)) return false;
+  if (
+    id.startsWith(GROUP_SUMMARY_ID_PREFIX) ||
+    id.startsWith(CHAT_ROOM_NOTIFICATION_ID_PREFIX)
+  ) {
+    return false;
+  }
   // 시간표/도서관 Ongoing Activity 및 Now Bar 상주 알림은 사용자가 여러 번 클릭해도 항상 이동할 수 있어야 함
   if (
     id === 'timetable_ongoing_activity' ||
