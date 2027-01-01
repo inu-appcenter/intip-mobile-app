@@ -54,20 +54,34 @@ const FOREGROUND_REFRESH_MIN_MS = 30 * MINUTE;
 /** 백그라운드 푸시로 깨어났을 때 재조회 최소 간격 */
 export const BACKGROUND_REFRESH_MIN_MS = 6 * HOUR;
 
+export type DeadlineReminderOptInStatus = 'unasked' | 'accepted' | 'dismissed';
+export type LmsSelectableKind = 'ASSIGNMENT' | 'QUIZ' | 'VOD';
+
+export const DEFAULT_LMS_ENABLED_KINDS: LmsSelectableKind[] = ['ASSIGNMENT', 'QUIZ', 'VOD'];
+
 export interface DeadlineReminderSettings {
   enabled: boolean;
+  /** 이러닝(LMS) 마감 알림 개별 활성화 여부 */
+  lmsEnabled: boolean;
+  /** 이러닝 알림을 받을 항목 유형 */
+  lmsEnabledKinds: LmsSelectableKind[];
   /** 마감 몇 분 전에 알릴지 (여러 개 가능) */
   lmsOffsetsMinutes: number[];
   libraryRoomEnabled: boolean;
   /** 스터디룸 예약 시작 몇 분 전에 알릴지 */
   libraryRoomLeadMinutes: number;
+  /** 최초 옵트인 안내 응답 상태 */
+  optInStatus: DeadlineReminderOptInStatus;
 }
 
 export const DEFAULT_DEADLINE_REMINDER_SETTINGS: DeadlineReminderSettings = {
-  enabled: true,
+  enabled: false,
+  lmsEnabled: true,
+  lmsEnabledKinds: [...DEFAULT_LMS_ENABLED_KINDS],
   lmsOffsetsMinutes: [24 * 60, 60],
   libraryRoomEnabled: true,
   libraryRoomLeadMinutes: 10,
+  optInStatus: 'unasked',
 };
 
 export type LmsItemKind = 'ASSIGNMENT' | 'QUIZ' | 'VOD' | 'OTHER';
@@ -100,11 +114,11 @@ export function lmsKind(modulename?: string): LmsItemKind {
   }
 }
 
-const KIND_LABEL: Record<LmsItemKind, { icon: string; label: string }> = {
-  ASSIGNMENT: { icon: '📝', label: '과제' },
-  QUIZ: { icon: '📊', label: '퀴즈' },
-  VOD: { icon: '🎬', label: '동영상 학습' },
-  OTHER: { icon: '📌', label: '학습 활동' },
+const KIND_LABEL: Record<LmsItemKind, string> = {
+  ASSIGNMENT: '과제',
+  QUIZ: '퀴즈',
+  VOD: '동영상 학습',
+  OTHER: '학습 활동',
 };
 
 export function formatLead(minutes: number): string {
@@ -155,8 +169,8 @@ export function lmsCoverage(entry: CacheEntry): { fromSec: number; toSec: number
 }
 
 /**
- * `exact=false`(Android에서 정확한 알람 권한이 없음)면 OS가 최대 1시간까지 늦출 수 있으므로
- * "N시간 전" 대신 "임박"이라 쓰고, 정확한 마감 시각은 본문에 둔다.
+ * `exact=false`(Android에서 정확한 알람 권한이 없음)면 OS가 최대 1시간 이상 늦출 수 있으므로
+ * "N시간 전" 대신 "가까워졌어요"로 표기하고, 120분 미만 오프셋은 60분 앞당겨 마감 이후 발동을 완화한다.
  */
 export function planLmsReminders(
   events: any[],
@@ -164,8 +178,23 @@ export function planLmsReminders(
   now: number,
   exact = true
 ): PlannedReminder[] {
-  if (!settings.enabled) return [];
-  const out: PlannedReminder[] = [];
+  if (!settings.enabled || !settings.lmsEnabled) return [];
+  const allowedKinds = new Set<LmsItemKind>(settings.lmsEnabledKinds);
+
+  interface Candidate {
+    eventId: string;
+    courseId: string;
+    cmid: string;
+    courseName: string;
+    itemName: string;
+    label: string;
+    dueAt: number;
+    offset: number;
+    fireAt: number;
+  }
+
+  const groups = new Map<string, Candidate[]>();
+
   for (const ev of events) {
     if (!ev || typeof ev.timesort !== 'number' || ev.id == null) continue;
     // 사용자가 할 수 있는 행동이 없는(이미 완료/열람 불가) 이벤트는 건너뛴다.
@@ -174,27 +203,69 @@ export function planLmsReminders(
     if (dueAt <= now) continue;
 
     const kind = lmsKind(ev.modulename);
-    const { icon, label } = KIND_LABEL[kind];
+    if (kind !== 'OTHER' && !allowedKinds.has(kind)) continue;
+    if (kind === 'OTHER' && allowedKinds.size === 0) continue;
+    const label = KIND_LABEL[kind];
     const courseName: string = ev.course?.shortname || ev.course?.fullname || '강의';
     const itemName: string = ev.activityname || ev.name || label;
 
     for (const offset of settings.lmsOffsetsMinutes) {
       if (!(offset > 0)) continue;
-      const fireAt = dueAt - offset * MINUTE;
+      const effectiveOffset = !exact && offset < 120 ? offset + 60 : offset;
+      const fireAt = dueAt - effectiveOffset * MINUTE;
       if (fireAt <= now) continue;
-      out.push({
-        id: `${LMS_ID_PREFIX}${ev.id}_${offset}`,
+      const groupKey = `${fireAt}_${offset}`;
+      const list = groups.get(groupKey) ?? [];
+      list.push({
+        eventId: String(ev.id),
+        courseId: String(ev.course?.id ?? ''),
+        cmid: String(ev.instance ?? ''),
+        courseName,
+        itemName,
+        label,
+        dueAt,
+        offset,
         fireAt,
-        targetAt: dueAt,
-        title: exact ? `${icon} ${label} 마감 ${formatLead(offset)} 전` : `${icon} ${label} 마감 임박`,
-        body: `[${courseName}] ${itemName}\n${formatKst(dueAt)} 마감 · 이미 끝냈다면 무시하세요.`,
+      });
+      groups.set(groupKey, list);
+    }
+  }
+
+  const out: PlannedReminder[] = [];
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.dueAt - b.dueAt || a.eventId.localeCompare(b.eventId));
+    const first = group[0];
+
+    if (group.length === 1) {
+      out.push({
+        id: `${LMS_ID_PREFIX}${first.eventId}_${first.offset}`,
+        fireAt: first.fireAt,
+        targetAt: first.dueAt,
+        title: exact ? `${first.label} 마감 ${formatLead(first.offset)} 전이에요` : `${first.label} 마감이 가까워졌어요`,
+        body: `[${first.courseName}] ${first.itemName}\n${formatKst(first.dueAt)} 마감이에요. 이미 끝냈다면 넘어가도 돼요.`,
         data: {
           type: 'lms_deadline_reminder',
           path: '/services/lms',
-          eventId: String(ev.id),
-          courseId: String(ev.course?.id ?? ''),
-          cmid: String(ev.instance ?? ''),
-          dueTime: String(dueAt),
+          eventId: first.eventId,
+          courseId: first.courseId,
+          cmid: first.cmid,
+          dueTime: String(first.dueAt),
+        },
+      });
+    } else {
+      out.push({
+        id: `${LMS_ID_PREFIX}batch_${first.fireAt}_${first.offset}`,
+        fireAt: first.fireAt,
+        targetAt: first.dueAt,
+        title: exact
+          ? `마감 ${formatLead(first.offset)} 전인 학습이 ${group.length}개 있어요`
+          : `마감이 가까워진 학습이 ${group.length}개 있어요`,
+        body: `[${first.courseName}] ${first.itemName} 외 ${group.length - 1}건\n${formatKst(first.dueAt)} 마감이에요. 이미 끝냈다면 넘어가도 돼요.`,
+        data: {
+          type: 'lms_deadline_reminder',
+          path: '/services/lms',
+          count: String(group.length),
+          dueTime: String(first.dueAt),
         },
       });
     }
@@ -230,8 +301,8 @@ export function planRoomReminders(
       id: `${ROOM_ID_PREFIX}${r.id}`,
       fireAt,
       targetAt: beginAt,
-      title: exact ? `📚 스터디룸 예약 ${formatLead(lead)} 전` : '📚 스터디룸 예약 시간이 다가와요',
-      body: `${roomName} · ${formatKst(beginAt)}${endLabel ? `~${endLabel}` : ''}\n늦지 않게 입실 확인(체크인)해 주세요.`,
+      title: exact ? `스터디룸 예약 ${formatLead(lead)} 전이에요` : '스터디룸 예약 시간이 가까워졌어요',
+      body: `${roomName} · ${formatKst(beginAt)}${endLabel ? `~${endLabel}` : ''}\n늦지 않게 입실 확인해 주세요.`,
       data: {
         type: 'library_room_reminder',
         path: `/services/library?tab=study${r.room?.id ? `&roomId=${r.room.id}` : ''}`,
@@ -250,20 +321,42 @@ function unwrapList(data: any): any[] {
 
 // ── 설정 ───────────────────────────────────────────────────
 
+const VALID_OPT_IN_STATUSES = new Set<DeadlineReminderOptInStatus>(['unasked', 'accepted', 'dismissed']);
+const VALID_LMS_KINDS = new Set<LmsSelectableKind>(['ASSIGNMENT', 'QUIZ', 'VOD']);
+
 function sanitizeSettings(raw: any): DeadlineReminderSettings {
   const d = DEFAULT_DEADLINE_REMINDER_SETTINGS;
+  if (!raw || typeof raw !== 'object') {
+    return {
+      ...d,
+      lmsEnabledKinds: [...d.lmsEnabledKinds],
+      lmsOffsetsMinutes: [...d.lmsOffsetsMinutes],
+    };
+  }
+  const lmsEnabledKinds = Array.isArray(raw?.lmsEnabledKinds)
+    ? Array.from(new Set<LmsSelectableKind>(raw.lmsEnabledKinds.filter((k: unknown) => VALID_LMS_KINDS.has(k as LmsSelectableKind))))
+    : [...d.lmsEnabledKinds];
   const offsets = Array.isArray(raw?.lmsOffsetsMinutes)
     ? Array.from(new Set<number>(raw.lmsOffsetsMinutes.map(Number)))
         .filter((n) => Number.isFinite(n) && n >= 5 && n <= 7 * 24 * 60)
         .sort((a, b) => b - a)
         .slice(0, 4)
-    : d.lmsOffsetsMinutes;
+    : [...d.lmsOffsetsMinutes];
   const lead = Number(raw?.libraryRoomLeadMinutes);
+  const enabled = typeof raw?.enabled === 'boolean' ? raw.enabled : d.enabled;
+  const optInStatus: DeadlineReminderOptInStatus = VALID_OPT_IN_STATUSES.has(raw?.optInStatus)
+    ? raw.optInStatus
+    : enabled
+      ? 'accepted'
+      : 'unasked';
   return {
-    enabled: typeof raw?.enabled === 'boolean' ? raw.enabled : d.enabled,
+    enabled,
+    lmsEnabled: typeof raw?.lmsEnabled === 'boolean' ? raw.lmsEnabled : d.lmsEnabled,
+    lmsEnabledKinds,
     lmsOffsetsMinutes: offsets,
     libraryRoomEnabled: typeof raw?.libraryRoomEnabled === 'boolean' ? raw.libraryRoomEnabled : d.libraryRoomEnabled,
     libraryRoomLeadMinutes: Number.isFinite(lead) && lead >= 1 && lead <= 180 ? lead : d.libraryRoomLeadMinutes,
+    optInStatus,
   };
 }
 
@@ -348,12 +441,34 @@ export const DeadlineReminderScheduler = {
   },
 
   async saveSettings(patch: Partial<DeadlineReminderSettings>): Promise<DeadlineReminderSettings> {
-    const next = sanitizeSettings({ ...(await this.getSettings()), ...patch });
+    const current = await this.getSettings();
+    let optInStatus = patch.optInStatus;
+    if (optInStatus === undefined) {
+      if (patch.enabled === true) {
+        optInStatus = 'accepted';
+      } else if (patch.enabled === false && current.optInStatus === 'unasked') {
+        optInStatus = 'dismissed';
+      }
+    }
+    const next = sanitizeSettings({
+      ...current,
+      ...patch,
+      ...(optInStatus !== undefined ? { optInStatus } : {}),
+    });
+    if (next.enabled) {
+      const exact = await canScheduleExactAlarms();
+      if (!exact) {
+        throw new Error('EXACT_ALARM_PERMISSION_REQUIRED');
+      }
+    }
     // 백그라운드 작업이 잠긴 기기에서도 읽을 수 있게 AFTER_FIRST_UNLOCK로 저장
     await saveDeviceSecret(SETTINGS_KEY, JSON.stringify(next));
     await this.syncFromCache();
     const linked = await hasLinkedAccount(next);
     await syncBackgroundTask(next.enabled && (linked.lms || linked.library));
+    if (next.enabled && !current.enabled) {
+      void this.refresh();
+    }
     return next;
   },
 
@@ -370,6 +485,13 @@ export const DeadlineReminderScheduler = {
       try {
         const settings = await this.getSettings();
         const exact = await canScheduleExactAlarms();
+        if (!exact) {
+          // 하드 게이트: 정확한 알람 권한이 없으면 새 예약을 하지 않고 기존 dlr_* 알림을 모두 취소한다.
+          const existing = await notifee.getTriggerNotificationIds().catch(() => [] as string[]);
+          const ours = existing.filter((id) => id.startsWith(ID_PREFIX));
+          if (ours.length) await notifee.cancelTriggerNotifications(ours).catch(() => {});
+          return;
+        }
         const [lmsEntry, roomEntry] = await Promise.all([
           ScrapeCache.latestByRule('lms.upcoming'),
           ScrapeCache.latestByRule('library.myRoomCharges'),
@@ -426,8 +548,6 @@ export const DeadlineReminderScheduler = {
                   channelId: DEADLINE_REMINDER_CHANNEL_ID,
                   pressAction: { id: 'default' },
                   importance: AndroidImportance.HIGH,
-                  timestamp: r.targetAt,
-                  showTimestamp: true,
                 },
               },
               triggerFor(r.fireAt, exact)
@@ -525,8 +645,26 @@ export const DeadlineReminderScheduler = {
   },
 
   /** 웹 설정 화면용: Android에서 정확한 알람 권한이 없으면 안내 후 설정 화면을 열 수 있다. */
-  async getStatus(): Promise<DeadlineReminderSettings & { exactAlarmAllowed: boolean }> {
-    return { ...(await this.getSettings()), exactAlarmAllowed: await canScheduleExactAlarms() };
+  async getStatus(): Promise<
+    DeadlineReminderSettings & {
+      exactAlarmAllowed: boolean;
+      scheduledCount: number;
+      lastRefreshedAt: number | null;
+    }
+  > {
+    const [settings, exactAlarmAllowed, ids, lastRaw] = await Promise.all([
+      this.getSettings(),
+      canScheduleExactAlarms(),
+      notifee.getTriggerNotificationIds().catch(() => [] as string[]),
+      SecureStore.getItemAsync(LAST_REFRESH_KEY).catch(() => null),
+    ]);
+    const parsedLast = Number(lastRaw);
+    return {
+      ...settings,
+      exactAlarmAllowed,
+      scheduledCount: ids.filter((id) => id.startsWith(ID_PREFIX)).length,
+      lastRefreshedAt: Number.isFinite(parsedLast) && parsedLast > 0 ? parsedLast : null,
+    };
   },
 
   async openExactAlarmSettings(): Promise<void> {
