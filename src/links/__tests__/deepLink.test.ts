@@ -138,6 +138,8 @@ describe('resolveDeepLink', () => {
     expect(resolveDeepLink('https://evil.example.com/home')).toBeNull();
     // A look-alike subdomain must not match either — the host list is exact.
     expect(resolveDeepLink('https://intip.inuappcenter.kr.evil.com/home')).toBeNull();
+    expect(resolveDeepLink('//evil.example.com/home')).toBeNull();
+    expect(resolveDeepLink('/\\evil.example.com/home')).toBeNull();
     expect(resolveDeepLink('')).toBeNull();
   });
 });

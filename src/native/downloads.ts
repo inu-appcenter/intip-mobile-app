@@ -13,7 +13,7 @@ import { Platform } from 'react-native';
 import ReactNativeBlobUtil from 'react-native-blob-util';
 import { nativeAlert } from '../../modules/intip-native-dialog';
 import { STRINGS } from '../webview/constants';
-import { fileNameFromUrl } from './fileName';
+import { fileNameFromUrl, sanitizeFileName } from './fileName';
 
 function notifyComplete(): void {
   nativeAlert(STRINGS.download.title, STRINGS.download.message);
@@ -34,7 +34,7 @@ export async function saveBase64DownloadOrThrow(
   base64Data: string,
   suggestedName: string,
 ): Promise<string> {
-  const filename = suggestedName || 'download_file';
+  const filename = sanitizeFileName(suggestedName || 'download_file', 'download_file');
   const { dirs } = ReactNativeBlobUtil.fs;
   const targetDir = Platform.OS === 'android' ? dirs.DownloadDir : dirs.DocumentDir;
   const targetPath = `${targetDir}/${filename}`;
@@ -55,7 +55,9 @@ export async function saveBase64DownloadOrThrow(
  * Download `url` to the device and throw on failure.
  */
 export async function saveDownloadOrThrow(url: string, suggestedName?: string): Promise<void> {
-  const filename = suggestedName || fileNameFromUrl(url);
+  const filename = suggestedName
+    ? sanitizeFileName(suggestedName, 'download')
+    : fileNameFromUrl(url);
 
   if (Platform.OS === 'android') {
     const { dirs } = ReactNativeBlobUtil.fs;

@@ -10,13 +10,83 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+private object LiveUpdateTokenCipher {
+  private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+  private const val KEY_ALIAS = "intip_live_update_auth_token_key_v1"
+  private const val TRANSFORMATION = "AES/GCM/NoPadding"
+  private const val PREFIX = "enc:v1:"
+  private const val GCM_TAG_BITS = 128
+
+  private fun getOrCreateKey(): SecretKey? {
+    return try {
+      val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+      val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+      if (existing != null) return existing
+      val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+      val spec = KeyGenParameterSpec.Builder(
+        KEY_ALIAS,
+        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+      )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .build()
+      keyGen.init(spec)
+      keyGen.generateKey()
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to initialize Keystore key for LiveUpdate token", e)
+      null
+    }
+  }
+
+  fun encrypt(plain: String): String {
+    if (plain.startsWith(PREFIX)) return plain
+    val key = getOrCreateKey() ?: return plain
+    return try {
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.ENCRYPT_MODE, key)
+      val ivB64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+      val ctB64 = Base64.encodeToString(cipher.doFinal(plain.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+      "$PREFIX$ivB64:$ctB64"
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to encrypt LiveUpdate token", e)
+      plain
+    }
+  }
+
+  fun decrypt(stored: String): String? {
+    if (!stored.startsWith(PREFIX)) return stored // 기존 평문 토큰 하위 호환
+    val key = getOrCreateKey() ?: return null
+    return try {
+      val parts = stored.removePrefix(PREFIX).split(":", limit = 2)
+      if (parts.size != 2) return null
+      val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+      val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+      val cipher = Cipher.getInstance(TRANSFORMATION)
+      cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+      String(cipher.doFinal(ct), Charsets.UTF_8)
+    } catch (e: Exception) {
+      Log.w(TAG, "Failed to decrypt LiveUpdate token", e)
+      null
+    }
+  }
+}
 
 const val TAG = "IntipLiveUpdate"
 const val ACTION_TICK = "expo.modules.androidliveupdate.ACTION_TICK"
@@ -101,7 +171,7 @@ data class LiveUpdateSession(
     if (hopeDate != null) obj.put("hopeDate", hopeDate)
     if (targetHour != null) obj.put("targetHour", targetHour)
     if (targetName != null) obj.put("targetName", targetName)
-    if (authToken != null) obj.put("authToken", authToken)
+    if (authToken != null) obj.put("authToken", LiveUpdateTokenCipher.encrypt(authToken))
     obj.put("pollCount", pollCount)
     obj.put("lastPollTimestamp", lastPollTimestamp)
     if (deepLinkPath != null) obj.put("deepLinkPath", deepLinkPath)
@@ -158,7 +228,7 @@ data class LiveUpdateSession(
         hopeDate = if (obj.has("hopeDate") && !obj.isNull("hopeDate")) obj.optString("hopeDate") else null,
         targetHour = if (obj.has("targetHour") && !obj.isNull("targetHour")) obj.optInt("targetHour") else null,
         targetName = if (obj.has("targetName") && !obj.isNull("targetName")) obj.optString("targetName") else null,
-        authToken = if (obj.has("authToken") && !obj.isNull("authToken")) obj.optString("authToken") else null,
+        authToken = if (obj.has("authToken") && !obj.isNull("authToken")) LiveUpdateTokenCipher.decrypt(obj.optString("authToken")) else null,
         pollCount = obj.optInt("pollCount", 0),
         lastPollTimestamp = obj.optLong("lastPollTimestamp", 0L),
         deepLinkPath = if (obj.has("deepLinkPath") && !obj.isNull("deepLinkPath")) obj.optString("deepLinkPath") else null,
