@@ -78,3 +78,10 @@ work in the app silently render nothing there (nested `<Text>`), and iOS 26 turn
 `activityBackgroundTint` into a saturated glass tint. Typecheck/tests/build all
 pass in those cases; only a real device shows it, so verify on the phone.
 `TimetableLiveActivityProps` is a contract with the server's push-to-start payload.
+
+# 로컬 Android 기기 설치(ADB) 빌드 규칙
+
+- **standalone 빌드 기본**: 사용자가 ADB 기기 설치를 요청할 때 Metro/debug 연결을 명시적으로 요구하지 않았다면, JS 번들이 내장된 **standalone `assembleRelease`** APK로 빌드해 설치한다.
+  - 로컬에 `.android-release.env.local` / `intip.jks`가 없을 때는 git 미추적 `android/app/build.gradle`의 `buildTypes.release.signingConfig`를 `signingConfigs.debug`로 지정한 뒤 `APP_VARIANT=development`, `NODE_ENV=production`으로 빌드한다.
+- **`versionCode`·`applicationId` 사전 대조**: Gradle 빌드 전에 `app.json`의 `android.versionCode`/`version`과 로컬 `android/app/build.gradle`의 `versionCode`/`applicationId`를 반드시 대조한다. 불일치하면 `$env:APP_VARIANT="development"; npx expo prebuild --platform android --clean`으로 먼저 재생성한다.
+- **서브모듈 플러그인 선행 빌드**: `packages/expo-widgets-glance/plugin/build/index.js`가 없으면 Gradle 실행 전에 `npm run widgets-glance:build`를 먼저 실행한다.
