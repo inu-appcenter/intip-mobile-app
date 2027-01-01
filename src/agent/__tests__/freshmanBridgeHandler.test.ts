@@ -13,6 +13,10 @@ jest.mock('../scrapeCache', () => ({ ScrapeCache: {} }));
 jest.mock('../../reminders/deadlineReminderScheduler', () => ({ DeadlineReminderScheduler: {} }));
 jest.mock('../../library/libraryOngoingService', () => ({ LibraryOngoingService: {} }));
 jest.mock('../../lms/lmsOngoingService', () => ({ LmsOngoingService: {} }));
+jest.mock('../../native/permissions', () => ({
+  getOsNotificationPermissionStatus: jest.fn(),
+  openOsNotificationSettings: jest.fn(),
+}));
 jest.mock('../AcademicScraperWebView', () => ({
   AcademicScraperManager: { executeErpAction: jest.fn() },
 }));
