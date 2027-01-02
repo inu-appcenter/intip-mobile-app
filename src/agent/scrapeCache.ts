@@ -20,6 +20,7 @@
  */
 import { Directory, File, Paths } from 'expo-file-system';
 import type { ClientActionInstruction, ClientActionResult } from './agentActionExecutor';
+import { SPACE_JEMULPO_ROOMS_URL, SPACE_MICHUHOL_ROOMS_URL, SPACE_ROOMS_URL } from './spaceReservation';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -212,6 +213,15 @@ export const CACHE_RULES: CacheRule[] = [
     ttlMs: 30 * MINUTE,
     staleMaxMs: 7 * DAY,
     invalidateOnMutation: true,
+  },
+  // ── 공간관리시스템 ───────────────────────────────────────
+  {
+    // 건물·캠퍼스별 공간 목록(시설 정보). 예약 현황, 빈 시간과 내 예약은 바로 바뀌므로 캐시하지 않는다.
+    id: 'space.rooms',
+    authDomain: 'SPACE',
+    match: (url) => [SPACE_ROOMS_URL, SPACE_MICHUHOL_ROOMS_URL, SPACE_JEMULPO_ROOMS_URL].includes(url),
+    ttlMs: DAY,
+    staleMaxMs: 30 * DAY,
   },
 ];
 
