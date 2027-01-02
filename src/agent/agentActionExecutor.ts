@@ -89,7 +89,9 @@ async function runSpaceRequest(request: ResolvedSpaceRequest, creds: SpaceCreden
     if (error instanceof SpaceError || !progress.submitted) throw error;
     throw new SpaceError(
       'RESULT_UNKNOWN',
-      '요청을 보냈지만 결과를 확인하지 못했습니다. 다시 시도하기 전에 내 예약을 확인해 주세요.'
+      request.key === SPACE_CONSENT_REQUEST.key
+        ? '개인정보 동의를 제출했지만 반영됐는지 확인하지 못했습니다. 동의 상태를 확인한 뒤 다시 시도해 주세요.'
+        : '요청을 보냈지만 결과를 확인하지 못했습니다. 다시 시도하기 전에 내 예약을 확인해 주세요.'
     );
   }
 }
