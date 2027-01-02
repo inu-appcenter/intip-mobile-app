@@ -41,9 +41,17 @@ export function seatStaleDate(endTime: number, now = Date.now()): Date {
   return new Date(now < soon ? soon : endTime);
 }
 
+/** 이탈 상태 한 줄 문구. Live Activity와 Android 진행 알림이 같은 문구를 쓴다. */
+export function seatAwayLabel(awayFrom: 'LIBRARY' | 'CAMPUS' | null): string | null {
+  if (awayFrom === 'CAMPUS') return '학교 밖이에요 · 반납을 잊지 마세요';
+  if (awayFrom === 'LIBRARY') return '도서관 밖이에요 · 다 쓰면 반납해 주세요';
+  return null;
+}
+
 export function seatTimeLiveProps(
   session: { seatNo: string; roomName: string; startTime: number; endTime: number },
   phase: LibrarySeatTimeLiveActivityProps['phase'] = 'IN_USE',
+  awayFrom: 'LIBRARY' | 'CAMPUS' | null = null,
 ): LibrarySeatTimeLiveActivityProps {
   return {
     phase,
@@ -51,5 +59,7 @@ export function seatTimeLiveProps(
     startTimestamp: session.startTime,
     endTimestamp: session.endTime,
     endingSoonMinutes: SEAT_ENDING_SOON_MINUTES,
+    // null이면 키를 아예 넣지 않는다 (기존 props와 동일하게 유지)
+    ...(awayFrom ? { awayFrom } : {}),
   };
 }

@@ -61,4 +61,11 @@ describe('seatTimeLiveProps', () => {
       endingSoonMinutes: 30,
     });
   });
+  it('awayFrom이 있으면 props에 포함되고, null이면 키가 없다', () => {
+    const s = { seatNo: '112', roomName: '제1열람실', startTime: KST_18 - 4 * 3600e3, endTime: KST_18 };
+    expect(seatTimeLiveProps(s, 'IN_USE', 'LIBRARY').awayFrom).toBe('LIBRARY');
+    expect(seatTimeLiveProps(s, 'IN_USE', 'CAMPUS').awayFrom).toBe('CAMPUS');
+    expect('awayFrom' in seatTimeLiveProps(s, 'IN_USE', null)).toBe(false);
+    expect('awayFrom' in seatTimeLiveProps(s)).toBe(false);
+  });
 });
