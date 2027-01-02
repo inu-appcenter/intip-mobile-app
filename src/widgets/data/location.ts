@@ -14,10 +14,11 @@
  * time it refreshes out of sight. Where the user last opened the app is a far
  * better guess than a hardcoded stop.
  */
-import * as Location from 'expo-location';
 import * as SecureStore from 'expo-secure-store';
 
-export type Coordinate = { latitude: number; longitude: number };
+import { readGrantedPosition, type Coordinate } from '../../native/location';
+
+export type { Coordinate };
 
 const CACHE_KEY = 'intip_widget_last_position';
 
@@ -30,16 +31,6 @@ const CACHE_KEY = 'intip_widget_last_position';
 const STORE_OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK,
 };
-
-/** A fix this recent is reused rather than waiting on a new one. */
-const LAST_KNOWN_MAX_AGE_MS = 5 * 60 * 1000;
-
-/** How long a refresh waits for a fresh fix before settling for the cache. */
-const CURRENT_POSITION_TIMEOUT_MS = 5_000;
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return Promise.race([promise, new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))]);
-}
 
 async function readCache(): Promise<Coordinate | null> {
   try {
@@ -64,20 +55,6 @@ async function writeCache(position: Coordinate): Promise<void> {
   }
 }
 
-async function readDevice(): Promise<Coordinate | null> {
-  const { granted } = await Location.getForegroundPermissionsAsync();
-  if (!granted) return null;
-
-  const lastKnown = await Location.getLastKnownPositionAsync({ maxAge: LAST_KNOWN_MAX_AGE_MS });
-  const fix =
-    lastKnown ??
-    (await withTimeout(
-      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-      CURRENT_POSITION_TIMEOUT_MS,
-    ));
-  return fix ? { latitude: fix.coords.latitude, longitude: fix.coords.longitude } : null;
-}
-
 /**
  * The best available position, or null when there has never been one.
  *
@@ -85,7 +62,7 @@ async function readDevice(): Promise<Coordinate | null> {
  */
 export async function getWidgetPosition(): Promise<Coordinate | null> {
   try {
-    const position = await readDevice();
+    const position = await readGrantedPosition();
     if (position) {
       await writeCache(position);
       return position;

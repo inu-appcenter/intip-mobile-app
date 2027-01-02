@@ -75,6 +75,7 @@ import { handleAgentBridgeMessage, toWebViewerState } from "../agent/agentBridge
 import { agentBrowserDriver } from "../agent/AgentBrowserWebView";
 import { handleTimetableBridgeMessage } from "../timetable/timetableBridgeHandler";
 import { clearTokenInfo, readTokenInfo, saveTokenInfo } from "../native/secureTokenStore";
+import { readGrantedPosition } from "../native/location";
 import { shareContent } from "../native/share";
 import { flushPendingFcmToken } from "../push/fcmTokenSync";
 import { syncLiveActivityStartToken } from "../timetable/liveActivityPushToStart";
@@ -910,6 +911,17 @@ export default function WebViewContainer({ url, mode }: Props) {
         void shareContent(value)
           .then((result) => channel.reply(msg, "shareResult", result))
           .catch((error) => console.warn("[bridge] share reply failed", error));
+      }),
+      // Current position for the web, only if location is already allowed —
+      // never prompts, so a page may ask on its own (e.g. to pick a tab).
+      channel.on("getLocation", (_value, msg) => {
+        void readGrantedPosition()
+          .catch((error) => {
+            console.warn("[bridge] position unavailable", error);
+            return null;
+          })
+          .then((coords) => channel.reply(msg, "locationResult", { coords }))
+          .catch((error) => console.warn("[bridge] location reply failed", error));
       }),
     ];
     return () => {
